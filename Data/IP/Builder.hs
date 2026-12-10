@@ -148,7 +148,7 @@ ipv6Bounded =
     build_CHL =
         ( \case
             CHL w -> (fstUnit (hi16 w), fstUnit (lo16 w))
-            _ -> undefined
+            _ -> error "Data.IP.Builder: build_CHL applied to another field format"
         )
             >$< (colsep >*< P.word16Hex)
                 >*< (colsep >*< P.word16Hex)
@@ -156,7 +156,7 @@ ipv6Bounded =
     build_HL =
         ( \case
             HL w -> (hi16 w, fstUnit (lo16 w))
-            _ -> undefined
+            _ -> error "Data.IP.Builder: build_HL applied to another field format"
         )
             >$< P.word16Hex >*< colsep >*< P.word16Hex
     --
@@ -169,21 +169,21 @@ ipv6Bounded =
     build_CLO =
         ( \case
             CLO w -> fstUnit (lo16 w)
-            _ -> undefined
+            _ -> error "Data.IP.Builder: build_CLO applied to another field format"
         )
             >$< colsep >*< P.word16Hex
     --
     build_CHC =
         ( \case
             CHC w -> fstUnit (sndUnit (hi16 w))
-            _ -> undefined
+            _ -> error "Data.IP.Builder: build_CHC applied to another field format"
         )
             >$< colsep >*< P.word16Hex >*< colsep
     --
     build_HC =
         ( \case
             HC w -> sndUnit (hi16 w)
-            _ -> undefined
+            _ -> error "Data.IP.Builder: build_HC applied to another field format"
         )
             >$< P.word16Hex >*< colsep
 
