@@ -79,7 +79,7 @@ data IPRTable k a
 --
 -- >>> (empty :: IPRTable IPv4 ()) == fromList []
 -- True
-empty :: Routable k => IPRTable k a
+empty :: IPRTable k a
 empty = Nil
 
 instance Functor (IPRTable k) where
@@ -182,8 +182,7 @@ delete k1 s@(Node k2 tb2 v2 l r)
     | otherwise = s
 
 node
-    :: Routable k
-    => AddrRange k -> k -> Maybe a -> IPRTable k a -> IPRTable k a -> IPRTable k a
+    :: AddrRange k -> k -> Maybe a -> IPRTable k a -> IPRTable k a -> IPRTable k a
 node _ _ Nothing Nil r = r
 node _ _ Nothing l Nil = l
 node k tb v l r = Node k tb v l r
@@ -318,7 +317,7 @@ fromList = L.foldl' (\s (k, v) -> insert k v s) empty
 -- >>> let rt = fromList [("10.128.0.0/16",3),("10.0.0.0/8",1),("10.1.0.0/16",2)] :: IPRTable IPv4 Int
 -- >>> toList rt
 -- [(10.0.0.0/8,1),(10.1.0.0/16,2),(10.128.0.0/16,3)]
-toList :: Routable k => IPRTable k a -> [(AddrRange k, a)]
+toList :: IPRTable k a -> [(AddrRange k, a)]
 toList = foldrWithKey (\k a xs -> (k, a) : xs) []
 
 ----------------------------------------------------------------
