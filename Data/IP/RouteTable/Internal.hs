@@ -126,8 +126,13 @@ insert :: Routable k => AddrRange k -> a -> IPRTable k a -> IPRTable k a
     #-}
 insert k0 v1 = go
   where
-    -- A range built without 'makeAddrRange' may have host bits set.
-    k1 = makeAddrRange (addr k0) (mlen k0)
+    -- A range built by the constructor may have host bits set or an
+    -- out-of-range mask length, which 'read' and 'makeAddrRange' never give.
+    k1 = case addrRange (addr k0) (mlen k0) of
+        Just k -> k
+        Nothing ->
+            error $
+                "Data.IP.RouteTable.insert: mask length out of range: " ++ show (mlen k0)
     go Nil = Node k1 (Just v1) Nil Nil
     go s@(Node k2 v2 l r)
         | k1 == k2 = Node k1 (Just v1) l r
