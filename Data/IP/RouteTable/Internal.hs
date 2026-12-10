@@ -48,7 +48,7 @@ instance Routable IPv4 where
 
 instance Routable IPv6 where
     intToTBit = intToTBitIPv6
-    isZero a b = a `masked` b == IP6 (0, 0, 0, 0)
+    isZero a b = a `masked` b == IP6W 0 0
 
 ----------------------------------------------------------------
 --
@@ -59,7 +59,9 @@ intToTBitIPv4 :: Int -> IPv4
 intToTBitIPv4 len = IP4 (0x80000000 `shiftR` len)
 
 intToTBitIPv6 :: Int -> IPv6
-intToTBitIPv6 len = IP6 $ toIP6Addr $ (0x8000000000000000, 0) `shiftR128` len
+intToTBitIPv6 len = IP6W h l
+  where
+    (h, l) = (0x8000000000000000, 0) `shiftR128` len
 
 ----------------------------------------------------------------
 
