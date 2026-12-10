@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name:          iproute
-version:       1.8.1
+version:       1.8.2
 license:       BSD-3-Clause
 license-file:  LICENSE
 maintainer:    Kazu Yamamoto <kazu@iij.ad.jp>
