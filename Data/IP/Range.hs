@@ -170,11 +170,15 @@ IP6 (a1, a2, a3, a4) `maskedIPv6` IP6 (m1, m2, m3, m4) = IP6 (a1 .&. m1, a2 .&. 
 -- IsString
 --
 
+-- |
+-- >>> fromString "192.0.2.0/33" :: IPRange
+-- *** Exception: Data.IP: cannot parse "192.0.2.0/33" as IPRange
+-- ...
 instance IsString IPRange where
-    fromString = read
+    fromString = readOrError "IPRange"
 
 instance IsString (AddrRange IPv4) where
-    fromString = read
+    fromString = readOrError "AddrRange IPv4"
 
 instance IsString (AddrRange IPv6) where
-    fromString = read
+    fromString = readOrError "AddrRange IPv6"

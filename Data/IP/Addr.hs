@@ -17,6 +17,7 @@ import GHC.Generics
 import Network.Socket
 import Numeric (showHex, showInt)
 import Text.Appar.String
+import Text.Read (readMaybe)
 
 ----------------------------------------------------------------
 
@@ -536,14 +537,26 @@ parseIPv6 cs = case runParser ip6 cs of
 -- IsString
 --
 
+-- | Unlike 'read', an invalid literal reports the input and the type.
+--   Use 'readMaybe' to handle invalid input.
+--
+-- >>> fromString "1" :: IP
+-- *** Exception: Data.IP: cannot parse "1" as IP
+-- ...
 instance IsString IP where
-    fromString = read
+    fromString = readOrError "IP"
 
 instance IsString IPv4 where
-    fromString = read
+    fromString = readOrError "IPv4"
 
 instance IsString IPv6 where
-    fromString = read
+    fromString = readOrError "IPv6"
+
+-- | 'read' whose error names the input and the type.
+readOrError :: Read a => String -> String -> a
+readOrError typ s = case readMaybe s of
+    Just a -> a
+    Nothing -> error $ "Data.IP: cannot parse " ++ show s ++ " as " ++ typ
 
 ----------------------------------------------------------------
 --
