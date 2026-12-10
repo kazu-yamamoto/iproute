@@ -117,5 +117,5 @@ ipv4RangeToIPv6 range =
 -- (127.0.0.0,8)
 -- >>> addrRangePair ("2000::/8" :: AddrRange IPv6)
 -- (2000::,8)
-addrRangePair :: Addr a => AddrRange a -> (a, Int)
+addrRangePair :: AddrRange a -> (a, Int)
 addrRangePair (AddrRange adr _ len) = (adr, len)
