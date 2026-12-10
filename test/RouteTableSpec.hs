@@ -7,6 +7,7 @@ import Control.Monad
 import qualified Data.Foldable as Foldable
 import Data.Function (on)
 import Data.IP
+import Data.IP.Internal (AddrRange (..))
 import Data.IP.RouteTable.Internal
 import Data.List (nub, sort)
 import qualified Data.List as List
@@ -69,6 +70,27 @@ spec = do
         prop "foldr" prop_foldr
     describe "monoid" $ do
         prop "monoid instance" prop_monoid
+    describe "insert" $ do
+        it "terminates on ranges with host bits set" $ do
+            let k1 = AddrRange (read "10.0.0.1" :: IPv4) 8
+                k2 = AddrRange (read "10.0.0.1" :: IPv4) 16
+            toList (fromList [(k1, 1 :: Int), (k2, 2)])
+                `shouldBe` [(read "10.0.0.0/8", 1), (read "10.0.0.0/16", 2)]
+        prop
+            "normalizes ranges with host bits set"
+            (raw_ip :: [(IPv4, Int)] -> Bool)
+        prop
+            "normalizes ranges with host bits set"
+            (raw_ip :: [(IPv6, Int)] -> Bool)
+
+-- Ranges built by the constructor keep host bits; inserting them must
+-- give the same table as inserting the normalized ranges.
+raw_ip :: Routable a => [(a, Int)] -> Bool
+raw_ip xs = fromList (zip raws vs) == fromList (zip norms vs)
+  where
+    raws = [AddrRange a (n `mod` 129) | (a, n) <- xs]
+    norms = [makeAddrRange a (mlen r) | (a, r) <- zip (map fst xs) raws]
+    vs = map snd xs
 
 sort_ip :: (Routable a, Ord a) => [AddrRange a] -> Bool
 sort_ip xs = fromList (zip xs xs) == fromList (zip xs' xs')
