@@ -124,24 +124,28 @@ insert :: Routable k => AddrRange k -> a -> IPRTable k a -> IPRTable k a
 {-# SPECIALIZE insert ::
     AddrRange IPv6 -> a -> IPRTable IPv6 a -> IPRTable IPv6 a
     #-}
-insert k1 v1 Nil = Node k1 (Just v1) Nil Nil
-insert k1 v1 s@(Node k2 v2 l r)
-    | k1 == k2 = Node k1 (Just v1) l r
-    | k2 >:> k1 =
-        if isLeft k1 k2
-            then
-                Node k2 v2 (insert k1 v1 l) r
-            else
-                Node k2 v2 l (insert k1 v1 r)
-    | k1 >:> k2 =
-        if isLeft k2 k1
-            then
-                Node k1 (Just v1) s Nil
-            else
-                Node k1 (Just v1) Nil s
-    | otherwise =
-        let n = Node k1 (Just v1) Nil Nil
-         in link n s
+insert k0 v1 = go
+  where
+    -- A range built without 'makeAddrRange' may have host bits set.
+    k1 = makeAddrRange (addr k0) (mlen k0)
+    go Nil = Node k1 (Just v1) Nil Nil
+    go s@(Node k2 v2 l r)
+        | k1 == k2 = Node k1 (Just v1) l r
+        | k2 >:> k1 =
+            if isLeft k1 k2
+                then
+                    Node k2 v2 (go l) r
+                else
+                    Node k2 v2 l (go r)
+        | k1 >:> k2 =
+            if isLeft k2 k1
+                then
+                    Node k1 (Just v1) s Nil
+                else
+                    Node k1 (Just v1) Nil s
+        | otherwise =
+            let n = Node k1 (Just v1) Nil Nil
+             in link n s
 
 link :: Routable k => IPRTable k a -> IPRTable k a -> IPRTable k a
 {-# SPECIALIZE link :: IPRTable IPv4 a -> IPRTable IPv4 a -> IPRTable IPv4 a #-}
@@ -161,7 +165,8 @@ glue :: Routable k => Int -> AddrRange k -> AddrRange k -> AddrRange k
     Int -> AddrRange IPv6 -> AddrRange IPv6 -> AddrRange IPv6
     #-}
 glue n k1 k2
-    | addr k1 `masked` mk == addr k2 `masked` mk = glue (n + 1) k1 k2
+    | n <= addrBits (addr k1) && addr k1 `masked` mk == addr k2 `masked` mk =
+        glue (n + 1) k1 k2
     | otherwise = makeAddrRange (addr k1) (n - 1)
   where
     mk = intToMask n
