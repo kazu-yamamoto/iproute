@@ -1,6 +1,8 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveDataTypeable #-}
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE ViewPatterns #-}
 
 module Data.IP.Addr where
 
@@ -102,8 +104,29 @@ newtype IPv4 = IP4 IPv4Addr
 -- ::192.0.2.1
 -- >>> read "::0.0.0.1" :: IPv6
 -- ::1
-newtype IPv6 = IP6 IPv6Addr
+data IPv6 = IP6W {-# UNPACK #-} !Word64 {-# UNPACK #-} !Word64
     deriving (Eq, Ord, Bounded, Data, Generic)
+
+-- | Views an 'IPv6' as four 'Word32' values in host byte order.
+--   The address is stored unboxed as two 'Word64' values.
+pattern IP6 :: IPv6Addr -> IPv6
+pattern IP6 w <- (ip6ToTuple -> w)
+    where
+        IP6 (w3, w2, w1, w0) =
+            IP6W
+                ((fromIntegral w3 `unsafeShiftL` 32) .|. fromIntegral w2)
+                ((fromIntegral w1 `unsafeShiftL` 32) .|. fromIntegral w0)
+
+{-# COMPLETE IP6 #-}
+
+ip6ToTuple :: IPv6 -> IPv6Addr
+ip6ToTuple (IP6W h l) =
+    ( fromIntegral (h `unsafeShiftR` 32)
+    , fromIntegral h
+    , fromIntegral (l `unsafeShiftR` 32)
+    , fromIntegral l
+    )
+{-# INLINE ip6ToTuple #-}
 
 ----------------------------------------------------------------
 --
