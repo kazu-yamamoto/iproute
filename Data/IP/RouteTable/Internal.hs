@@ -118,6 +118,12 @@ instance Routable k => Monoid (IPRTable k a) where
 -- >>> (insert ("127.0.0.1" :: AddrRange IPv4) () empty) == fromList [("127.0.0.1",())]
 -- True
 insert :: Routable k => AddrRange k -> a -> IPRTable k a -> IPRTable k a
+{-# SPECIALIZE insert ::
+    AddrRange IPv4 -> a -> IPRTable IPv4 a -> IPRTable IPv4 a
+    #-}
+{-# SPECIALIZE insert ::
+    AddrRange IPv6 -> a -> IPRTable IPv6 a -> IPRTable IPv6 a
+    #-}
 insert k1 v1 Nil = Node k1 (Just v1) Nil Nil
 insert k1 v1 s@(Node k2 v2 l r)
     | k1 == k2 = Node k1 (Just v1) l r
@@ -138,6 +144,8 @@ insert k1 v1 s@(Node k2 v2 l r)
          in link n s
 
 link :: Routable k => IPRTable k a -> IPRTable k a -> IPRTable k a
+{-# SPECIALIZE link :: IPRTable IPv4 a -> IPRTable IPv4 a -> IPRTable IPv4 a #-}
+{-# SPECIALIZE link :: IPRTable IPv6 a -> IPRTable IPv6 a -> IPRTable IPv6 a #-}
 link s1@(Node k1 _ _ _) s2@(Node k2 _ _ _)
     | isLeft k1 kg = Node kg Nothing s1 s2
     | otherwise = Node kg Nothing s2 s1
@@ -146,6 +154,12 @@ link s1@(Node k1 _ _ _) s2@(Node k2 _ _ _)
 link _ _ = error "link"
 
 glue :: Routable k => Int -> AddrRange k -> AddrRange k -> AddrRange k
+{-# SPECIALIZE glue ::
+    Int -> AddrRange IPv4 -> AddrRange IPv4 -> AddrRange IPv4
+    #-}
+{-# SPECIALIZE glue ::
+    Int -> AddrRange IPv6 -> AddrRange IPv6 -> AddrRange IPv6
+    #-}
 glue n k1 k2
     | addr k1 `masked` mk == addr k2 `masked` mk = glue (n + 1) k1 k2
     | otherwise = makeAddrRange (addr k1) (n - 1)
@@ -169,6 +183,12 @@ isLeft adr k = isZero (addr adr) (keyToTestBit k)
 -- >>> delete "127.0.0.1" (insert "127.0.0.1" () empty) == (empty :: IPRTable IPv4 ())
 -- True
 delete :: Routable k => AddrRange k -> IPRTable k a -> IPRTable k a
+{-# SPECIALIZE delete ::
+    AddrRange IPv4 -> IPRTable IPv4 a -> IPRTable IPv4 a
+    #-}
+{-# SPECIALIZE delete ::
+    AddrRange IPv6 -> IPRTable IPv6 a -> IPRTable IPv6 a
+    #-}
 delete _ Nil = Nil
 delete k1 s@(Node k2 v2 l r)
     | k1 == k2 = node k2 Nothing l r
@@ -233,6 +253,18 @@ search
     -> IPRTable k a
     -> Maybe (AddrRange k, a)
     -> Maybe (AddrRange k, a)
+{-# SPECIALIZE search ::
+    AddrRange IPv4
+    -> IPRTable IPv4 a
+    -> Maybe (AddrRange IPv4, a)
+    -> Maybe (AddrRange IPv4, a)
+    #-}
+{-# SPECIALIZE search ::
+    AddrRange IPv6
+    -> IPRTable IPv6 a
+    -> Maybe (AddrRange IPv6, a)
+    -> Maybe (AddrRange IPv6, a)
+    #-}
 search _ Nil res = res
 search k1 (Node k2 Nothing l r) res
     | k1 == k2 = res
@@ -266,6 +298,12 @@ search k1 (Node k2 (Just vl) l r) res
 -- >>> lookupAll "10.10.0.1" rt
 -- [(10.10.0.0/16,2),(10.0.0.0/8,3)]
 lookupAll :: Routable k => AddrRange k -> IPRTable k a -> [(AddrRange k, a)]
+{-# SPECIALIZE lookupAll ::
+    AddrRange IPv4 -> IPRTable IPv4 a -> [(AddrRange IPv4, a)]
+    #-}
+{-# SPECIALIZE lookupAll ::
+    AddrRange IPv6 -> IPRTable IPv6 a -> [(AddrRange IPv6, a)]
+    #-}
 lookupAll range = go []
   where
     go acc Nil = acc

@@ -64,6 +64,8 @@ instance Addr IPv6 where
 -- >>> makeAddrRange ("2001:DB8::1" :: IPv6) 32 >:> makeAddrRange "2001:DB8::1" 16
 -- False
 (>:>) :: Addr a => AddrRange a -> AddrRange a -> Bool
+{-# SPECIALIZE (>:>) :: AddrRange IPv4 -> AddrRange IPv4 -> Bool #-}
+{-# SPECIALIZE (>:>) :: AddrRange IPv6 -> AddrRange IPv6 -> Bool #-}
 a >:> b = mlen a <= mlen b && (addr b `masked` mask a) == addr a
 
 -- |
@@ -91,6 +93,8 @@ mask = intToMask . mlen
 -- >>> ("2001:DB8::" :: IPv6) `isMatchedTo` makeAddrRange "2001:DB8::1" 128
 -- False
 isMatchedTo :: Addr a => a -> AddrRange a -> Bool
+{-# SPECIALIZE isMatchedTo :: IPv4 -> AddrRange IPv4 -> Bool #-}
+{-# SPECIALIZE isMatchedTo :: IPv6 -> AddrRange IPv6 -> Bool #-}
 isMatchedTo a r = a `masked` mask r == addr r
 
 -- |
@@ -108,6 +112,8 @@ isMatchedTo a r = a `masked` mask r == addr r
 -- >>> makeAddrRange (toIPv4 [127,0,2,1]) (-1)
 -- 0.0.0.0/0
 makeAddrRange :: Addr a => a -> Int -> AddrRange a
+{-# SPECIALIZE makeAddrRange :: IPv4 -> Int -> AddrRange IPv4 #-}
+{-# SPECIALIZE makeAddrRange :: IPv6 -> Int -> AddrRange IPv6 #-}
 makeAddrRange ad len0 = AddrRange adr len
   where
     len = max 0 $ min (addrBits ad) len0
