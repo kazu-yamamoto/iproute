@@ -746,7 +746,25 @@ toHostAddress6 (IP6 addr6) = addr6
 ipv4ToIPv6 :: IPv4 -> IPv6
 ipv4ToIPv6 (IP4 w) = IP6 (0, 0, 0xffff, w)
 
+-- |
+--   Convert an IPv4-mapped IPv6 address (@::ffff:a.b.c.d@) back to
+--   'IPv4'.  Other IPv6 addresses give 'Nothing'.
+--
+-- >>> ipv6ToIPv4 (read "::ffff:192.0.2.1")
+-- Just 192.0.2.1
+-- >>> ipv6ToIPv4 (read "2001:db8::1")
+-- Nothing
+--
+-- @since 1.8.2
+ipv6ToIPv4 :: IPv6 -> Maybe IPv4
+ipv6ToIPv4 (IP6W 0 l)
+    | l `unsafeShiftR` 32 == 0xffff = Just $ IP4 $ fromIntegral l
+ipv6ToIPv4 _ = Nothing
+
 -- | Convert 'SockAddr' to 'IP'.
+--
+--   A socket listening on IPv6 reports an IPv4 peer as an IPv4-mapped
+--   'IPv6' address.  Use 'ipv6ToIPv4' to look it up in an 'IPv4' table.
 --
 --   Since: 1.7.4.
 fromSockAddr :: SockAddr -> Maybe (IP, PortNumber)

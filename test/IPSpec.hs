@@ -118,6 +118,12 @@ spec = do
             addrRange (a :: IPv6) n
                 == if n < 0 || n > 128 then Nothing else Just (makeAddrRange a n)
     describe "IPv4-mapped IPv6" $ do
+        prop "ipv6ToIPv4 inverts ipv4ToIPv6" $ \a ->
+            ipv6ToIPv4 (ipv4ToIPv6 a) == Just a
+        it "rejects addresses that are not IPv4-mapped" $ do
+            ipv6ToIPv4 "::192.0.2.1" `shouldBe` Nothing
+            ipv6ToIPv4 "::1:ffff:c000:201" `shouldBe` Nothing
+            ipv6ToIPv4 "2001:db8::ffff:c000:201" `shouldBe` Nothing
         prop "IPRange compares like IP" $ \x y ->
             let r4 = IPv4Range x
                 r6 = IPv6Range (ipv4RangeToIPv6 y)
