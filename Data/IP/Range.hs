@@ -46,7 +46,7 @@ instance Ord IPRange where
     IPv6Range r1 `compare` IPv4Range r2 = r1 `compare` mapRange r2
 
 mapRange :: AddrRange IPv4 -> AddrRange IPv6
-mapRange (AddrRange a _ len) = AddrRange (ipv4ToIPv6 a) (maskIPv6 len') len'
+mapRange (AddrRange a len) = AddrRange (ipv4ToIPv6 a) len'
   where
     len' = len + 96
 
@@ -56,10 +56,8 @@ mapRange (AddrRange a _ len) = AddrRange (ipv4ToIPv6 a) (maskIPv6 len') len'
 --
 
 -- |
---   The Addr range consists of an address, a contiguous mask,
---   and mask length. The contiguous mask and the mask length
---   are essentially same information but contained for pre
---   calculation.
+--   The Addr range consists of an address and a mask length.
+--   Use 'mask' to get the contiguous mask.
 --
 --   To create this, use 'makeAddrRange' or 'read' @\"192.0.2.0/24\"@ :: 'AddrRange' 'IPv4'.
 --   Also, @\"192.0.2.0/24\"@ can be used as literal with OverloadedStrings.
@@ -71,8 +69,6 @@ mapRange (AddrRange a _ len) = AddrRange (ipv4ToIPv6 a) (maskIPv6 len') len'
 data AddrRange a = AddrRange
     { addr :: !a
     -- ^ The 'addr' function returns an address from 'AddrRange'.
-    , mask :: !a
-    -- ^ The 'mask' function returns a contiguous 'IP' mask from 'AddrRange'.
     , mlen :: {-# UNPACK #-} !Int
     -- ^ The 'mlen' function returns a mask length from 'AddrRange'.
     }
@@ -149,7 +145,7 @@ ip4range = do
     len <- maskLen 32
     let msk = maskIPv4 len
         adr = ip `maskedIPv4` msk
-    return $ AddrRange adr msk len
+    return $ AddrRange adr len
 
 maskedIPv4 :: IPv4 -> IPv4 -> IPv4
 IP4 a `maskedIPv4` IP4 m = IP4 (a .&. m)
@@ -160,7 +156,7 @@ ip6range = do
     len <- maskLen 128
     let msk = maskIPv6 len
         adr = ip `maskedIPv6` msk
-    return $ AddrRange adr msk len
+    return $ AddrRange adr len
 
 maskedIPv6 :: IPv6 -> IPv6 -> IPv6
 IP6W a1 a2 `maskedIPv6` IP6W m1 m2 = IP6W (a1 .&. m1) (a2 .&. m2)
