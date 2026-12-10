@@ -37,6 +37,7 @@ module Data.IP (
     -- * Address class
     Addr (masked, intToMask),
     makeAddrRange,
+    addrRange,
     (>:>),
     isMatchedTo,
     addrRangePair,

@@ -110,6 +110,13 @@ spec = do
             let r = makeAddrRange (a :: IPv4) n in readMay (show r) == Just r
         prop "makes a valid IPv6 range" $ \a n ->
             let r = makeAddrRange (a :: IPv6) n in readMay (show r) == Just r
+    describe "addrRange" $ do
+        prop "agrees with makeAddrRange in range, else Nothing (IPv4)" $ \a n ->
+            addrRange (a :: IPv4) n
+                == if n < 0 || n > 32 then Nothing else Just (makeAddrRange a n)
+        prop "agrees with makeAddrRange in range, else Nothing (IPv6)" $ \a n ->
+            addrRange (a :: IPv6) n
+                == if n < 0 || n > 128 then Nothing else Just (makeAddrRange a n)
     describe "IPv4-mapped IPv6" $ do
         prop "IPRange compares like IP" $ \x y ->
             let r4 = IPv4Range x

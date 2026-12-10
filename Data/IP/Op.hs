@@ -101,7 +101,9 @@ isMatchedTo a r = a `masked` mask r == addr r
 --   The 'makeAddrRange' functions takes an 'Addr' address and a mask
 --   length. It creates a bit mask from the mask length and masks
 --   the 'Addr' address, then returns 'AddrRange' made of them.
---   A mask length out of range is clamped to it.
+--   A mask length out of range is clamped to it: a negative length
+--   gives the whole address space.  Use 'addrRange' for a mask length
+--   that may be out of range, such as one taken from untrusted input.
 --
 -- >>> makeAddrRange (toIPv4 [127,0,2,1]) 8
 -- 127.0.0.0/8
@@ -119,6 +121,26 @@ makeAddrRange ad len0 = AddrRange adr len
     len = max 0 $ min (addrBits ad) len0
     msk = intToMask len
     adr = ad `masked` msk
+
+-- |
+--   Like 'makeAddrRange', but returns 'Nothing' if the mask length is
+--   out of range instead of clamping it.
+--
+-- >>> addrRange (toIPv4 [192,0,2,1]) 24
+-- Just 192.0.2.0/24
+-- >>> addrRange (toIPv4 [192,0,2,1]) 33
+-- Nothing
+-- >>> addrRange (toIPv4 [192,0,2,1]) (-1)
+-- Nothing
+-- >>> addrRange (toIPv6 [0x2001,0xDB8,0,0,0,0,0,1]) 128
+-- Just 2001:db8::1/128
+--
+-- @since 1.8.2
+addrRange :: Addr a => a -> Int -> Maybe (AddrRange a)
+addrRange ad len
+    | len < 0 || len > addrBits ad = Nothing
+    | otherwise = Just $ makeAddrRange ad len
+{-# INLINE addrRange #-}
 
 -- | Convert IPv4 range to IPV4-embedded-in-IPV6 range
 ipv4RangeToIPv6 :: AddrRange IPv4 -> AddrRange IPv6
