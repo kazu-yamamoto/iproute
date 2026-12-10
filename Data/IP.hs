@@ -31,7 +31,8 @@ module Data.IP (
 
     -- * IP range data
     IPRange (..),
-    AddrRange (addr, mask, mlen),
+    AddrRange (addr, mlen),
+    mask,
 
     -- * Address class
     Addr (masked, intToMask),

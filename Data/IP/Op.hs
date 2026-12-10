@@ -67,6 +67,18 @@ instance Addr IPv6 where
 a >:> b = mlen a <= mlen b && (addr b `masked` mask a) == addr a
 
 -- |
+--   The 'mask' function returns a contiguous mask from 'AddrRange'.
+--   It is computed from 'mlen'.
+--
+-- >>> mask ("192.0.2.0/24" :: AddrRange IPv4)
+-- 255.255.255.0
+-- >>> mask ("2001:db8::/32" :: AddrRange IPv6)
+-- ffff:ffff::
+mask :: Addr a => AddrRange a -> a
+mask = intToMask . mlen
+{-# INLINE mask #-}
+
+-- |
 --   The 'isMatchedTo' function take an 'Addr' address and an 'AddrRange',
 --   and returns 'True' if the range contains the address.
 --
@@ -96,7 +108,7 @@ isMatchedTo a r = a `masked` mask r == addr r
 -- >>> makeAddrRange (toIPv4 [127,0,2,1]) (-1)
 -- 0.0.0.0/0
 makeAddrRange :: Addr a => a -> Int -> AddrRange a
-makeAddrRange ad len0 = AddrRange adr msk len
+makeAddrRange ad len0 = AddrRange adr len
   where
     len = max 0 $ min (addrBits ad) len0
     msk = intToMask len
@@ -118,4 +130,4 @@ ipv4RangeToIPv6 range =
 -- >>> addrRangePair ("2000::/8" :: AddrRange IPv6)
 -- (2000::,8)
 addrRangePair :: AddrRange a -> (a, Int)
-addrRangePair (AddrRange adr _ len) = (adr, len)
+addrRangePair (AddrRange adr len) = (adr, len)
