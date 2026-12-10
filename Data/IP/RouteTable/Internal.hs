@@ -71,7 +71,7 @@ intToTBitIPv6 len = IP6W h l
 --   so you cannot touch its inside. Please use 'insert' or 'lookup', instead.
 data IPRTable k a
     = Nil
-    | Node !(AddrRange k) !k !(Maybe a) !(IPRTable k a) !(IPRTable k a)
+    | Node !(AddrRange k) !(Maybe a) !(IPRTable k a) !(IPRTable k a)
     deriving (Eq, Generic, Generic1, Show)
 
 ----------------------------------------------------------------
@@ -86,15 +86,15 @@ empty = Nil
 
 instance Functor (IPRTable k) where
     fmap _ Nil = Nil
-    fmap f (Node r a mv b1 b2) = Node r a (f <$> mv) (fmap f b1) (fmap f b2)
+    fmap f (Node r mv b1 b2) = Node r (f <$> mv) (fmap f b1) (fmap f b2)
 
 instance Foldable (IPRTable k) where
     foldMap _ Nil = mempty
-    foldMap f (Node _ _ mv b1 b2) = foldMap f mv `mappend` foldMap f b1 `mappend` foldMap f b2
+    foldMap f (Node _ mv b1 b2) = foldMap f mv `mappend` foldMap f b1 `mappend` foldMap f b2
 
 instance Traversable (IPRTable k) where
     traverse _ Nil = pure Nil
-    traverse f (Node r a mv b1 b2) = Node r a <$> traverse f mv <*> traverse f b1 <*> traverse f b2
+    traverse f (Node r mv b1 b2) = Node r <$> traverse f mv <*> traverse f b1 <*> traverse f b2
 
 -- | Note that Semigroup and Monoid instances are right-biased.
 --   That is, if both arguments have the same key, the value from the right
@@ -118,36 +118,31 @@ instance Routable k => Monoid (IPRTable k a) where
 -- >>> (insert ("127.0.0.1" :: AddrRange IPv4) () empty) == fromList [("127.0.0.1",())]
 -- True
 insert :: Routable k => AddrRange k -> a -> IPRTable k a -> IPRTable k a
-insert k1 v1 Nil = Node k1 tb1 (Just v1) Nil Nil
-  where
-    tb1 = keyToTestBit k1
-insert k1 v1 s@(Node k2 tb2 v2 l r)
-    | k1 == k2 = Node k1 tb1 (Just v1) l r
+insert k1 v1 Nil = Node k1 (Just v1) Nil Nil
+insert k1 v1 s@(Node k2 v2 l r)
+    | k1 == k2 = Node k1 (Just v1) l r
     | k2 >:> k1 =
-        if isLeft k1 tb2
+        if isLeft k1 k2
             then
-                Node k2 tb2 v2 (insert k1 v1 l) r
+                Node k2 v2 (insert k1 v1 l) r
             else
-                Node k2 tb2 v2 l (insert k1 v1 r)
+                Node k2 v2 l (insert k1 v1 r)
     | k1 >:> k2 =
-        if isLeft k2 tb1
+        if isLeft k2 k1
             then
-                Node k1 tb1 (Just v1) s Nil
+                Node k1 (Just v1) s Nil
             else
-                Node k1 tb1 (Just v1) Nil s
+                Node k1 (Just v1) Nil s
     | otherwise =
-        let n = Node k1 tb1 (Just v1) Nil Nil
+        let n = Node k1 (Just v1) Nil Nil
          in link n s
-  where
-    tb1 = keyToTestBit k1
 
 link :: Routable k => IPRTable k a -> IPRTable k a -> IPRTable k a
-link s1@(Node k1 _ _ _ _) s2@(Node k2 _ _ _ _)
-    | isLeft k1 tbg = Node kg tbg Nothing s1 s2
-    | otherwise = Node kg tbg Nothing s2 s1
+link s1@(Node k1 _ _ _) s2@(Node k2 _ _ _)
+    | isLeft k1 kg = Node kg Nothing s1 s2
+    | otherwise = Node kg Nothing s2 s1
   where
     kg = glue 0 k1 k2
-    tbg = keyToTestBit kg
 link _ _ = error "link"
 
 glue :: Routable k => Int -> AddrRange k -> AddrRange k -> AddrRange k
@@ -160,8 +155,10 @@ glue n k1 k2
 keyToTestBit :: Routable k => AddrRange k -> k
 keyToTestBit = intToTBit . mlen
 
-isLeft :: Routable k => AddrRange k -> k -> Bool
-isLeft adr = isZero (addr adr)
+-- | Whether the address of the first range is in the left branch of
+--   a node whose key is the second range.
+isLeft :: Routable k => AddrRange k -> AddrRange k -> Bool
+isLeft adr k = isZero (addr adr) (keyToTestBit k)
 
 ----------------------------------------------------------------
 
@@ -173,21 +170,21 @@ isLeft adr = isZero (addr adr)
 -- True
 delete :: Routable k => AddrRange k -> IPRTable k a -> IPRTable k a
 delete _ Nil = Nil
-delete k1 s@(Node k2 tb2 v2 l r)
-    | k1 == k2 = node k2 tb2 Nothing l r
+delete k1 s@(Node k2 v2 l r)
+    | k1 == k2 = node k2 Nothing l r
     | k2 >:> k1 =
-        if isLeft k1 tb2
+        if isLeft k1 k2
             then
-                node k2 tb2 v2 (delete k1 l) r
+                node k2 v2 (delete k1 l) r
             else
-                node k2 tb2 v2 l (delete k1 r)
+                node k2 v2 l (delete k1 r)
     | otherwise = s
 
 node
-    :: AddrRange k -> k -> Maybe a -> IPRTable k a -> IPRTable k a -> IPRTable k a
-node _ _ Nothing Nil r = r
-node _ _ Nothing l Nil = l
-node k tb v l r = Node k tb v l r
+    :: AddrRange k -> Maybe a -> IPRTable k a -> IPRTable k a -> IPRTable k a
+node _ Nothing Nil r = r
+node _ Nothing l Nil = l
+node k v l r = Node k v l r
 
 ----------------------------------------------------------------
 
@@ -237,19 +234,19 @@ search
     -> Maybe (AddrRange k, a)
     -> Maybe (AddrRange k, a)
 search _ Nil res = res
-search k1 (Node k2 tb2 Nothing l r) res
+search k1 (Node k2 Nothing l r) res
     | k1 == k2 = res
     | k2 >:> k1 =
-        if isLeft k1 tb2
+        if isLeft k1 k2
             then
                 search k1 l res
             else
                 search k1 r res
     | otherwise = res
-search k1 (Node k2 tb2 (Just vl) l r) res
+search k1 (Node k2 (Just vl) l r) res
     | k1 == k2 = Just (k1, vl)
     | k2 >:> k1 =
-        if isLeft k1 tb2
+        if isLeft k1 k2
             then
                 search k1 l $ Just (k2, vl)
             else
@@ -272,13 +269,13 @@ lookupAll :: Routable k => AddrRange k -> IPRTable k a -> [(AddrRange k, a)]
 lookupAll range = go []
   where
     go acc Nil = acc
-    go acc (Node k tb Nothing l r)
+    go acc (Node k Nothing l r)
         | k == range = acc
-        | k >:> range = go acc $ if isLeft range tb then l else r
+        | k >:> range = go acc $ if isLeft range k then l else r
         | otherwise = acc
-    go acc (Node k tb (Just v) l r)
+    go acc (Node k (Just v) l r)
         | k == range = (k, v) : acc
-        | k >:> range = go ((k, v) : acc) $ if isLeft range tb then l else r
+        | k >:> range = go ((k, v) : acc) $ if isLeft range k then l else r
         | otherwise = acc
 
 ----------------------------------------------------------------
@@ -295,11 +292,11 @@ lookupAll range = go []
 findMatch
     :: Alternative m => Routable k => AddrRange k -> IPRTable k a -> m (AddrRange k, a)
 findMatch _ Nil = A.empty
-findMatch k1 (Node k2 _ Nothing l r)
+findMatch k1 (Node k2 Nothing l r)
     | k1 >:> k2 = findMatch k1 l <|> findMatch k1 r
     | k2 >:> k1 = findMatch k1 l <|> findMatch k1 r
     | otherwise = A.empty
-findMatch k1 (Node k2 _ (Just vl) l r)
+findMatch k1 (Node k2 (Just vl) l r)
     | k1 >:> k2 = pure (k2, vl) <|> findMatch k1 l <|> findMatch k1 r
     | k2 >:> k1 = findMatch k1 l <|> findMatch k1 r
     | otherwise = A.empty
@@ -326,7 +323,7 @@ toList = foldrWithKey (\k a xs -> (k, a) : xs) []
 
 foldt :: (IPRTable k a -> b -> b) -> b -> IPRTable k a -> b
 foldt _ v Nil = v
-foldt func v rt@(Node _ _ _ l r) = foldt func (foldt func (func rt v) l) r
+foldt func v rt@(Node _ _ l r) = foldt func (foldt func (func rt v) l) r
 
 -- | /O(n)/. Fold the keys and values in the IPRTable using the given
 --   left-associative binary operator, in the order of 'AddrRange'.
@@ -341,8 +338,8 @@ foldlWithKey :: (b -> AddrRange k -> a -> b) -> b -> IPRTable k a -> b
 foldlWithKey f zr = go zr
   where
     go z Nil = z
-    go z (Node _ _ Nothing l r) = go (go z l) r
-    go z (Node n _ (Just v) l r) = go (go (f z n v) l) r
+    go z (Node _ Nothing l r) = go (go z l) r
+    go z (Node n (Just v) l r) = go (go (f z n v) l) r
 {-# INLINE foldlWithKey #-}
 
 -- | /O(n)/. Fold the keys and values in the IPRTable using the given
@@ -358,6 +355,6 @@ foldrWithKey :: (AddrRange k -> a -> b -> b) -> b -> IPRTable k a -> b
 foldrWithKey f zr = go zr
   where
     go z Nil = z
-    go z (Node _ _ Nothing l r) = go (go z r) l
-    go z (Node n _ (Just v) l r) = f n v (go (go z r) l)
+    go z (Node _ Nothing l r) = go (go z r) l
+    go z (Node n (Just v) l r) = f n v (go (go z r) l)
 {-# INLINE foldrWithKey #-}

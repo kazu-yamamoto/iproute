@@ -88,10 +88,10 @@ isOrdered = foldt (\x v -> v && ordered x) True
 
 ordered :: Routable k => IPRTable k a -> Bool
 ordered Nil = True
-ordered (Node k _ _ l r) = ordered' k l && ordered' k r
+ordered (Node k _ l r) = ordered' k l && ordered' k r
   where
     ordered' _ Nil = True
-    ordered' k1 (Node k2 _ _ _ _) = k1 >:> k2
+    ordered' k1 (Node k2 _ _ _) = k1 >:> k2
 
 -- Foldl and foldr properties are adapted from Data.Map tests
 prop_foldl :: Int -> [(AddrRange IPv4, Int)] -> Property
