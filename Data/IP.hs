@@ -26,6 +26,7 @@ module Data.IP (
 
     -- ** Converters
     ipv4ToIPv6,
+    ipv6ToIPv4,
     fromSockAddr,
     toSockAddr,
 
@@ -37,6 +38,7 @@ module Data.IP (
     -- * Address class
     Addr (masked, intToMask),
     makeAddrRange,
+    addrRange,
     (>:>),
     isMatchedTo,
     addrRangePair,

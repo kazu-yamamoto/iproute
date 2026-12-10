@@ -3,6 +3,7 @@
 
 module RouteTableSpec where
 
+import Control.Exception (evaluate)
 import Control.Monad
 import qualified Data.Foldable as Foldable
 import Data.Function (on)
@@ -78,17 +79,23 @@ spec = do
                 `shouldBe` [(read "10.0.0.0/8", 1), (read "10.0.0.0/16", 2)]
         prop
             "normalizes ranges with host bits set"
-            (raw_ip :: [(IPv4, Int)] -> Bool)
+            (raw_ip 32 :: [(IPv4, Int)] -> Bool)
         prop
             "normalizes ranges with host bits set"
-            (raw_ip :: [(IPv6, Int)] -> Bool)
+            (raw_ip 128 :: [(IPv6, Int)] -> Bool)
+        it "rejects an out-of-range mask length" $ do
+            let ins k = evaluate (insert k () empty)
+            ins (AddrRange (read "10.0.0.0" :: IPv4) (-1)) `shouldThrow` anyErrorCall
+            ins (AddrRange (read "10.0.0.0" :: IPv4) 33) `shouldThrow` anyErrorCall
+            ins (AddrRange (read "2001:db8::" :: IPv6) (-1)) `shouldThrow` anyErrorCall
+            ins (AddrRange (read "2001:db8::" :: IPv6) 129) `shouldThrow` anyErrorCall
 
 -- Ranges built by the constructor keep host bits; inserting them must
 -- give the same table as inserting the normalized ranges.
-raw_ip :: Routable a => [(a, Int)] -> Bool
-raw_ip xs = fromList (zip raws vs) == fromList (zip norms vs)
+raw_ip :: Routable a => Int -> [(a, Int)] -> Bool
+raw_ip bits xs = fromList (zip raws vs) == fromList (zip norms vs)
   where
-    raws = [AddrRange a (n `mod` 129) | (a, n) <- xs]
+    raws = [AddrRange a (n `mod` (bits + 1)) | (a, n) <- xs]
     norms = [makeAddrRange a (mlen r) | (a, r) <- zip (map fst xs) raws]
     vs = map snd xs
 
