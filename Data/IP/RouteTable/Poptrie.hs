@@ -30,6 +30,9 @@
 -- Right (Just 'b')
 -- >>> lookup "10.1.2.3" . fib <$> (t1 >>= delete "10.1.0.0/16")
 -- Right (Just 'a')
+-- >>> let t2 = t0 >>= applyChanges [Insert "10.1.0.0/16" 'b', Insert "10.2.0.0/16" 'c', Delete "10.0.0.0/8"]
+-- >>> (\t -> map (`lookup` fib t) ["10.1.2.3", "10.2.3.4", "10.3.4.5"]) <$> t2
+-- Right [Just 'b',Just 'c',Nothing]
 module Data.IP.RouteTable.Poptrie (
     -- * Poptrie
     Poptrie,
@@ -46,6 +49,8 @@ module Data.IP.RouteTable.Poptrie (
     fib,
     insert,
     delete,
+    Change (..),
+    applyChanges,
 
     -- * Updating a Poptrie directly
     update,

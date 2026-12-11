@@ -245,3 +245,14 @@ spec = do
             length (toList (ptValues pt2)) `shouldBe` 100
             map (`PT.lookup` pt2) qs `shouldBe` map (`PT.lookup` pt1) qs
             map (`PT.lookup` pt2) qs `shouldBe` map Just [1000 .. 1099]
+    describe "applyChanges" $ modifyMaxSuccess (const 100) $ do
+        prop "agrees with the changes one by one" $
+            forAll (genTable 32 v4) $ \rs ->
+                forAll (genOps 32 v4 rs) $ \ops ->
+                    let t0 = build (PT.fromRIB (RT.fromList rs))
+                        cs = [case o of Ins k v -> PT.Insert k v; Del k -> PT.Delete k | o <- ops]
+                        t1 = build (PT.applyChanges cs t0)
+                        t2 = build (foldM (\t o -> case o of Ins k v -> PT.insert k v t; Del k -> PT.delete k t) t0 ops)
+                        qs = [v4 (x * 104729) | x <- [0 .. 2000]] ++ map (addr . opKey) ops
+                     in RT.toList (PT.rib t1) === RT.toList (PT.rib t2)
+                            Q..&&. map (`PT.lookup` PT.fib t1) qs === map (`PT.lookup` PT.fib t2) qs

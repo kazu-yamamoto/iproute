@@ -351,9 +351,10 @@ classify
 classify rt pt p
     | m <= dpBits = Left p
     | d .&. leafFlag /= 0 = Left q
-    | otherwise = case L.dropWhileEnd (not . hasDeep) (zip path [dpBits, dpBits + stride ..]) of
+    -- From the bottom, so that the large regions above are rarely visited.
+    | otherwise = case dropWhile (not . hasDeep . snd) (reverse paths) of
         [] -> Left q
-        kept -> Right (s, map fst kept, a)
+        (kept, _) : _ -> Right (s, kept, a)
   where
     m = mlen p
     a = addr p
@@ -364,6 +365,8 @@ classify rt pt p
     d = unsafeAt (ptDir pt) s
     nodes = ptNodes pt
     ~path = descend (fromIntegral d) dpBits
+    -- The paths to the nodes on the way, with their depths.
+    ~paths = zip (drop 1 (L.inits path)) [dpBits, dpBits + stride ..]
     descend n dep
         | m > dep + stride && testBit vec c =
             n : descend (b1 + popCount (vec .&. (bit c - 1))) (dep + stride)
@@ -373,17 +376,20 @@ classify rt pt p
         c = chunk hi lo dep
         b1 = fromIntegral (unsafeAt nodes (3 * n + 2) `unsafeShiftR` 32)
     -- A node at dep is needed only for routes longer than dep.
-    hasDeep (_, dep) = any (\(r, _) -> mlen r > dep) (RT.within (makeAddrRange a dep) rt)
+    hasDeep dep = any (\(r, _) -> mlen r > dep) (RT.within (makeAddrRange a dep) rt)
 
--- Merges the targets in a slot into their deepest common node, as its
--- slot, index, depth and an address in it.
+-- Drops the targets under another one, as their slot, index, depth and an
+-- address in them; the others are disjoint subtrees.
 mergeTargets :: [(Int, [Int], k)] -> [(Int, Int, Int, k)]
 mergeTargets ts =
     [ (s, last l, dpBits + stride * (length l - 1), a)
-    | (s, (l, a)) <- M.toList (M.fromListWith common [(s, (l, a)) | (s, l, a) <- ts])
+    | (s, l, a) <- outer (sortOn (\(s, l, _) -> (s, l)) ts)
     ]
   where
-    common (l1, a1) (l2, _) = (map fst (takeWhile (uncurry (==)) (zip l1 l2)), a1)
+    -- Sorted, a path comes right before the paths under it.
+    outer (t@(s, l, _) : rest) = t : outer (dropWhile (under s l) rest)
+    outer [] = []
+    under s l (s', l', _) = s == s' && l `L.isPrefixOf` l'
 
 -- Rebuilds from the table the node at depth dep that contains a.
 rebuildNode
@@ -623,6 +629,27 @@ delete
 delete k (Table r f) = Table r' <$> update r' [k] f
   where
     r' = RT.delete k r
+
+-- | A change to a t'Table'.
+data Change k a
+    = -- | Inserting a route, replacing the value of the same prefix.
+      Insert (AddrRange k) a
+    | -- | Deleting a route.
+      Delete (AddrRange k)
+    deriving (Eq, Show)
+
+-- | Applying changes in order, updating the t'Poptrie' once: much faster
+--   than one by one when there are many.
+applyChanges
+    :: (PoptrieKey k, Ord a)
+    => [Change k a] -> Table k a -> Either PoptrieError (Table k a)
+applyChanges cs (Table r f) = Table r' <$> update r' (map key cs) f
+  where
+    r' = L.foldl' apply r cs
+    apply t (Insert k v) = RT.insert k v t
+    apply t (Delete k) = RT.delete k t
+    key (Insert k _) = k
+    key (Delete k) = k
 
 ----------------------------------------------------------------
 -- Arrays
