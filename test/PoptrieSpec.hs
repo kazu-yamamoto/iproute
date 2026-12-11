@@ -13,6 +13,7 @@ import Data.IP.RouteTable.Poptrie.Internal (
     compact,
     defaultLimits,
     fromIPRTableWith,
+    limitsFor,
     ptValues,
     updateWith,
  )
@@ -216,6 +217,12 @@ spec = do
         prop "stays consistent through inserts and deletes (IPv6)" $
             forAll (genTable 128 v6) $ \rs ->
                 forAll (genOps 128 v6 rs) $ tableAgrees 128 v6 fromV6 rs
+    describe "limitsFor" $ do
+        let triple l = (limitValues l, limitNodes l, limitLeaves l)
+        it "keeps the 32-bit indices on 64-bit platforms" $
+            triple (limitsFor 64) `shouldBe` (2 ^ (31 :: Int) - 1, 2 ^ (32 :: Int) - 1, 2 ^ (32 :: Int) - 1)
+        it "keeps the sizes of the arrays within Int on 32-bit platforms" $
+            triple (limitsFor 32) `shouldBe` ((2 ^ (31 :: Int) - 1) `div` 8, (2 ^ (31 :: Int) - 1) `div` 24, (2 ^ (31 :: Int) - 1) `div` 4)
     describe "update" $ do
         prop "applies a batch of changes at once" $
             forAll (genTable 32 v4) $ \rs ->

@@ -120,11 +120,11 @@ lookup k pt
 -- | Why a t'Poptrie' cannot be built: the table is too large for its
 --   32-bit indices.
 data PoptrieError
-    = -- | More than 2^31 - 1 distinct values.
+    = -- | More than 2^31 - 1 distinct values (2^28 - 1 on 32-bit platforms).
       TooManyValues
-    | -- | More than 2^32 - 1 nodes.
+    | -- | More than 2^32 - 1 nodes (89,478,485 on 32-bit platforms).
       TooManyNodes
-    | -- | More than 2^32 - 1 leaves.
+    | -- | More than 2^32 - 1 leaves (2^29 - 1 on 32-bit platforms).
       TooManyLeaves
     deriving (Eq, Show)
 
@@ -135,14 +135,21 @@ data Limits = Limits
     , limitLeaves :: Integer
     }
 
--- | The limits of the layout.
+-- | The limits of the layout on this platform.
 defaultLimits :: Limits
-defaultLimits =
+defaultLimits = limitsFor (finiteBitSize (0 :: Int))
+
+-- | The limits of the layout with an 'Int' of the bits: the 32-bit indices,
+--   and the sizes of the arrays in bytes within 'Int'.
+limitsFor :: Int -> Limits
+limitsFor bits =
     Limits
-        { limitValues = toInteger leafFlag - 1
-        , limitNodes = 0xffffffff
-        , limitLeaves = 0xffffffff
+        { limitValues = min (toInteger leafFlag - 1) (maxInt `div` 8)
+        , limitNodes = min 0xffffffff (maxInt `div` 24)
+        , limitLeaves = min 0xffffffff (maxInt `div` 4)
         }
+  where
+    maxInt = 2 ^ (bits - 1) - 1
 
 checkLimits :: Limits -> Int -> Int -> Int -> Maybe PoptrieError
 checkLimits lim nvals nnodes nleaves
