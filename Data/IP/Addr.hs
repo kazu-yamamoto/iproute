@@ -134,6 +134,7 @@ ip6ToTuple (IP6W h l) =
 --
 
 -- | Delegates to 'Word32', which stops at 'minBound' and 'maxBound'.
+--   'fromEnum' fails if the address does not fit in 'Int' (on 32-bit platforms).
 --
 -- >>> [read "255.255.255.254" ..] :: [IPv4]
 -- [255.255.255.254,255.255.255.255]
@@ -244,7 +245,7 @@ ip6ToInteger (IP6 (a, b, c, d)) =
      in a' .|. b' .|. c' .|. d'
   where
     word32ToInteger :: Word32 -> Integer
-    word32ToInteger = toEnum . fromEnum
+    word32ToInteger = toInteger
 
 integerToIP6 :: Integer -> IPv6
 integerToIP6 i =
@@ -255,7 +256,7 @@ integerToIP6 i =
      in IP6 (a, b, c, d)
   where
     integerToWord32 :: Integer -> Word32
-    integerToWord32 = toEnum . fromEnum
+    integerToWord32 = fromInteger
 
 ----------------------------------------------------------------
 --
