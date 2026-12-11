@@ -1,4 +1,5 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
@@ -45,15 +46,20 @@ class Routable k => PoptrieKey k where
     keyHi :: k -> Word64
     keyLo :: k -> Word64
 
+    -- The address of the 128 bits.
+    fromKey :: Word64 -> Word64 -> k
+
 instance PoptrieKey IPv4 where
     keyHi (IP4 w) = fromIntegral w `unsafeShiftL` 32
     keyLo _ = 0
+    fromKey h _ = IP4 (fromIntegral (h `unsafeShiftR` 32))
     {-# INLINE keyHi #-}
     {-# INLINE keyLo #-}
 
 instance PoptrieKey IPv6 where
     keyHi (IP6W h _) = h
     keyLo (IP6W _ l) = l
+    fromKey = IP6W
     {-# INLINE keyHi #-}
     {-# INLINE keyLo #-}
 
@@ -650,6 +656,98 @@ applyChanges cs (Table r f) = Table r' <$> update r' (map key cs) f
     apply t (Delete k) = RT.delete k t
     key (Insert k _) = k
     key (Delete k) = k
+
+----------------------------------------------------------------
+-- Display
+
+-- | The structure of a t'Poptrie' as text, for debugging: the runs of equal
+--   leaves in the direct table, and the nodes with their leaves and
+--   children.  Garbage is not shown but counted on the first line.
+--
+-- >>> :set -XOverloadedStrings
+-- >>> import Data.IP
+-- >>> let pt = fromList [("10.0.0.0/8", 'a'), ("10.1.0.0/16", 'b'), ("10.1.2.0/24", 'c'), ("10.1.3.4/32", 'd')] :: Either PoptrieError (Poptrie IPv4 Char)
+-- >>> either print (putStr . showPoptrie) pt
+-- nodes 3 (live 3), leaves 6 (live 6), values 4
+-- 0.0.0.0 - 9.255.255.255    -
+-- 10.0.0.0 - 10.0.255.255    'a'
+-- node 10.1.0.0/18 #0 (children 1, leaves 3)
+--   10.1.0.0 - 10.1.1.255    'b'
+--   10.1.2.0 - 10.1.2.255    'c'
+--   node 10.1.3.0/24 #1 (children 1, leaves 1)
+--     10.1.3.0 - 10.1.3.3    'b'
+--     node 10.1.3.4/30 #2 (children 0, leaves 2)
+--       10.1.3.4 - 10.1.3.4  'd'
+--       10.1.3.5 - 10.1.3.7  'b'
+--     10.1.3.8 - 10.1.3.255  'b'
+--   10.1.4.0 - 10.1.63.255   'b'
+-- 10.1.64.0 - 10.1.255.255   'b'
+-- 10.2.0.0 - 10.255.255.255  'a'
+-- 11.0.0.0 - 255.255.255.255 -
+showPoptrie :: forall k a. (PoptrieKey k, Show k, Show a) => Poptrie k a -> String
+showPoptrie pt = unlines (header : map fmt body)
+  where
+    header =
+        "nodes " ++ show (numElements nodes `div` 3)
+            ++ " (live " ++ show (ptLiveNodes pt)
+            ++ "), leaves " ++ show (numElements leaves)
+            ++ " (live " ++ show (ptLiveLeaves pt)
+            ++ "), values " ++ show (M.size (ptIds pt))
+    dir = ptDir pt
+    nodes = ptNodes pt
+    leaves = ptLeaves pt
+    nslots = numElements dir
+    body = top 0
+    -- Values in one column after the widest range.
+    width = maximum (0 : [length t | (t, Just _) <- body])
+    fmt (t, Nothing) = t
+    fmt (t, Just v) = t ++ replicate (width - length t + 1) ' ' ++ v
+    val :: Word32 -> String
+    val 0 = "-"
+    val i = show (unsafeAt (ptValues pt) (fromIntegral i - 1))
+    addrOf :: Integer -> String
+    addrOf x = show (fromKey (fromInteger (x `shiftR` 64)) (fromInteger x) :: k)
+    -- The first and the last address of a block of len bits at key.
+    rangeLine ind a b len v =
+        (replicate ind ' ' ++ addrOf a ++ " - " ++ addrOf (b .|. (bit (128 - len) - 1)), Just (val v))
+    slotKey t = toInteger t `shiftL` (128 - dpBits)
+    top t
+        | t >= nslots = []
+        | d .&. leafFlag == 0 = node 0 (slotKey t) dpBits (fromIntegral d) ++ top (t + 1)
+        | otherwise =
+            let e = runFrom (t + 1)
+                runFrom u
+                    | u < nslots && unsafeAt dir u == d = runFrom (u + 1)
+                    | otherwise = u
+             in rangeLine 0 (slotKey t) (slotKey (e - 1)) dpBits (d .&. complement leafFlag) : top e
+      where
+        d = unsafeAt dir t
+    node ind key dep n = (title, Nothing) : go 0
+      where
+        vec = unsafeAt nodes (3 * n)
+        lv = unsafeAt nodes (3 * n + 1)
+        bs = unsafeAt nodes (3 * n + 2)
+        b0 = fromIntegral (bs .&. 0xffffffff)
+        b1 = fromIntegral (bs `unsafeShiftR` 32)
+        title =
+            replicate ind ' ' ++ "node " ++ addrOf key ++ "/" ++ show dep
+                ++ " #" ++ show n
+                ++ " (children " ++ show (popCount vec)
+                ++ ", leaves " ++ show (popCount lv) ++ ")"
+        sub c = key .|. (toInteger (c :: Int) `shiftL` (128 - dep - stride))
+        leafAt c = unsafeAt leaves (b0 + popCount (lv .&. (bit (c + 1) - 1)) - 1)
+        go c
+            | c >= 64 = []
+            | testBit vec c =
+                node (ind + 2) (sub c) (dep + stride) (b1 + popCount (vec .&. (bit c - 1)))
+                    ++ go (c + 1)
+            | otherwise =
+                let v = leafAt c
+                    e = runFrom (c + 1)
+                    runFrom u
+                        | u < 64 && not (testBit vec u) && leafAt u == v = runFrom (u + 1)
+                        | otherwise = u
+                 in rangeLine (ind + 2) (sub c) (sub (e - 1)) (dep + stride) v : go e
 
 ----------------------------------------------------------------
 -- Arrays
