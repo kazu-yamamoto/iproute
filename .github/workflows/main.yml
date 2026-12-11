@@ -159,3 +159,49 @@ jobs:
       with:
         path: ${{ steps.params.outputs.paths }}
         key: ${{ steps.params.outputs.cache }}
+
+  # A 32-bit Int.  Debian's i386 GHC, in a container this job starts itself:
+  # the JavaScript actions cannot run inside an i386 one.  It runs natively
+  # on the x86_64 runner, with no emulation.
+  i386:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Restore Cache
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.cabal-i386
+        key: cabal-i386-${{ github.sha }}
+        restore-keys: cabal-i386-
+
+    - name: Build and test in i386
+      run: |
+        mkdir -p ~/.cabal-i386
+        # Without Docker's seccomp profile: it stops the sockets of 32-bit
+        # processes on the runner, so no name resolves.
+        docker run --rm --platform linux/386 --security-opt seccomp=unconfined \
+          -v "$PWD":/src -v ~/.cabal-i386:/root/.cabal -w /src \
+          i386/debian:trixie bash -c '
+            set -e
+            apt-get update -qq -o APT::Update::Error-Mode=any
+            apt-get install -y -qq ghc cabal-install zlib1g-dev pkg-config git > /dev/null
+            ghc --version
+            echo "Int has $(ghc -e "Data.Bits.finiteBitSize (0 :: Int)") bits"
+            cabal update
+            cabal build --enable-tests --disable-benchmarks all
+            cabal test --enable-tests --disable-benchmarks --test-show-details=streaming all'
+
+    # Written by root in the container.
+    - name: Own the store
+      if: ${{ always() }}
+      run: sudo chown -R "$(id -u):$(id -g)" ~/.cabal-i386
+
+    # Only from main, as in the build job.
+    - name: Save Cache
+      uses: actions/cache/save@v5
+      if: ${{ !cancelled() && github.event_name == 'push' && github.ref_name == 'main' }}
+      with:
+        path: ~/.cabal-i386
+        key: cabal-i386-${{ github.sha }}
