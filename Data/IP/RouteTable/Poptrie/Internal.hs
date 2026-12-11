@@ -1,26 +1,38 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
--- | Internals of "Data.IP.RouteTable.Poptrie": the layout, the C walk and
---   construction with explicit limits.
+-- | Internals of "Data.IP.RouteTable.Poptrie": the layout, the C walk,
+--   construction and updates with explicit limits, and compaction.
 module Data.IP.RouteTable.Poptrie.Internal where
 
-import Control.Monad (forM_, zipWithM_)
+import Control.Monad (forM_, when, zipWithM_)
 import Control.Monad.ST (ST, runST)
-import Data.Array (Array, listArray)
-import Data.Array.Base (UArray (..), unsafeAt, unsafeFreeze, unsafeWrite)
-import Data.Array.ST (STUArray, newArray, runSTUArray)
+import Data.Array (Array, elems, listArray)
+import Data.Array.Base (
+    STUArray (..),
+    UArray (..),
+    numElements,
+    unsafeAt,
+    unsafeFreeze,
+    unsafeRead,
+    unsafeWrite,
+ )
+import Data.Array.ST (newArray, runSTUArray)
 import Data.Bits
+import Data.Either (partitionEithers)
 import Data.List (partition, sortOn)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import Data.STRef
 import qualified Data.Set as S
 import Data.Word
-import GHC.Exts (ByteArray#)
+import GHC.Exts (ByteArray#, Int (..), copyByteArray#, newByteArray#, (*#))
+import GHC.ST (ST (..))
 import Prelude hiding (lookup)
 
 import Data.IP.Addr
+import Data.IP.Op
 import Data.IP.Range
 import Data.IP.RouteTable.Internal (IPRTable, Routable)
 import qualified Data.IP.RouteTable.Internal as RT
@@ -45,17 +57,25 @@ instance PoptrieKey IPv6 where
     {-# INLINE keyHi #-}
     {-# INLINE keyLo #-}
 
--- | A read-only routing table keyed by @k@ ('IPv4' or 'IPv6').
-data Poptrie k a
-    = Poptrie
-        (UArray Int Word32)
-        -- ^ Direct table for the top 'dpBits' bits: a leaf (flagged) or a node
-        (UArray Int Word64)
-        -- ^ Three words per node: child bitmap, leaf bitmap, leaf base .|. child base << 32
-        (UArray Int Word32)
-        -- ^ Leaves: value index + 1, or 0 for no route
-        (Array Int a)
-        -- ^ Distinct values
+-- | A routing table for fast lookups, keyed by @k@ ('IPv4' or 'IPv6').
+data Poptrie k a = Poptrie
+    { ptDir :: UArray Int Word32
+    -- ^ Direct table for the top 'dpBits' bits: a leaf (flagged) or a node
+    , ptNodes :: UArray Int Word64
+    -- ^ Three words per node: child bitmap, leaf bitmap, leaf base .|. child base << 32
+    , ptLeaves :: UArray Int Word32
+    -- ^ Leaves: value index + 1, or 0 for no route
+    , ptValues :: Array Int a
+    -- ^ Distinct values
+    , ptIds :: M.Map a Word32
+    -- ^ Value to its index + 1
+    , ptLiveNodes :: Int
+    -- ^ Nodes reachable from the direct table; the others are garbage
+    , ptLiveLeaves :: Int
+    -- ^ Leaves of the live nodes
+    , ptBaseValues :: Int
+    -- ^ Values at the last compaction
+    }
 
 dpBits :: Int
 dpBits = 18
@@ -76,18 +96,20 @@ foreign import ccall unsafe "iproute_poptrie_walk"
 -- | Longest-prefix match: the value of the most specific route that
 --   contains the address.
 lookup :: PoptrieKey k => k -> Poptrie k a -> Maybe a
-lookup k (Poptrie dir (UArray _ _ _ nodes) (UArray _ _ _ leaves) vals)
+lookup k pt
     | d .&. leafFlag /= 0 = value (d .&. complement leafFlag)
-    | otherwise = value (c_walk nodes leaves hi (keyLo k) (fromIntegral d))
+    | otherwise = case (ptNodes pt, ptLeaves pt) of
+        (UArray _ _ _ nodes, UArray _ _ _ leaves) ->
+            value (c_walk nodes leaves hi (keyLo k) (fromIntegral d))
   where
     hi = keyHi k
-    d = unsafeAt dir (fromIntegral (hi `unsafeShiftR` (64 - dpBits)))
+    d = unsafeAt (ptDir pt) (fromIntegral (hi `unsafeShiftR` (64 - dpBits)))
     value 0 = Nothing
-    value i = Just (unsafeAt vals (fromIntegral i - 1))
+    value i = Just (unsafeAt (ptValues pt) (fromIntegral i - 1))
 {-# INLINE lookup #-}
 
 ----------------------------------------------------------------
--- Construction
+-- Limits
 
 -- | Why a t'Poptrie' cannot be built: the table is too large for its
 --   32-bit indices.
@@ -116,6 +138,16 @@ defaultLimits =
         , limitLeaves = 0xffffffff
         }
 
+checkLimits :: Limits -> Int -> Int -> Int -> Maybe PoptrieError
+checkLimits lim nvals nnodes nleaves
+    | toInteger nvals > limitValues lim = Just TooManyValues
+    | toInteger nnodes > limitNodes lim = Just TooManyNodes
+    | toInteger nleaves > limitLeaves lim = Just TooManyLeaves
+    | otherwise = Nothing
+
+----------------------------------------------------------------
+-- Construction
+
 -- | Building a t'Poptrie' from a list.
 fromList
     :: (PoptrieKey k, Ord a) => [(AddrRange k, a)] -> Either PoptrieError (Poptrie k a)
@@ -131,40 +163,42 @@ fromIPRTable = fromIPRTableWith defaultLimits
 fromIPRTableWith
     :: (PoptrieKey k, Ord a)
     => Limits -> IPRTable k a -> Either PoptrieError (Poptrie k a)
-fromIPRTableWith lim rib
-    | toInteger nvals > limitValues lim = Left TooManyValues
-    | toInteger nNodes > limitNodes lim = Left TooManyNodes
-    | toInteger nLeaves > limitLeaves lim = Left TooManyLeaves
-    | otherwise = Right (runST (layout dirDefs tops nNodes nLeaves vals))
+fromIPRTableWith lim rt = case checkLimits lim nvals nNodes nLeaves of
+    Just e -> Left e
+    Nothing -> Right (runST (layout dirDefs tops nNodes nLeaves vals ids))
   where
-    ents = RT.toList rib
+    ents = RT.toList rt
     vs = S.toAscList (S.fromList (map snd ents))
     nvals = length vs
     vals = listArray (0, nvals - 1) vs
     ids = M.fromDistinctAscList (zip vs [1 ..])
-    routes =
-        [ Route (keyHi a) (keyLo a) (mlen r) (ids M.! v)
-        | (r, v) <- ents
-        , let a = addr r
-        ]
+    routes = [toRoute r (ids M.! v) | (r, v) <- ents]
     (shallow, deep) = partition (\(Route _ _ l _) -> l <= dpBits) routes
-    dirDefs =
-        paint dpBits (\h _ -> fromIntegral (h `unsafeShiftR` (64 - dpBits))) 0 0 shallow
+    dirDefs = paintRange 0 (1 `unsafeShiftL` dpBits) 0 shallow
     groups = M.fromListWith (++) [(topIndex r, [r]) | r <- deep]
     tops = [(i, build dpBits (unsafeAt dirDefs i) g) | (i, g) <- M.toAscList groups]
     nNodes = sum (map (countN . snd) tops)
     nLeaves = sum (map (countL . snd) tops)
-    countN (PNode _ _ _ ks) = 1 + sum (map countN ks) :: Int
-    countL (PNode _ _ ls ks) = length ls + sum (map countL ks) :: Int
-
-topIndex :: Route -> Int
-topIndex (Route h _ _ _) = fromIntegral (h `unsafeShiftR` (64 - dpBits))
 
 -- A route: key, mask length and leaf.
 data Route = Route Word64 Word64 Int Word32
 
+toRoute :: PoptrieKey k => AddrRange k -> Word32 -> Route
+toRoute r = Route (keyHi a) (keyLo a) (mlen r)
+  where
+    a = addr r
+
+topIndex :: Route -> Int
+topIndex (Route h _ _ _) = fromIntegral (h `unsafeShiftR` (64 - dpBits))
+
 -- A node before layout: child bitmap, leaf bitmap, leaves and children.
 data PNode = PNode Word64 Word64 [Word32] [PNode]
+
+countN :: PNode -> Int
+countN (PNode _ _ _ ks) = 1 + sum (map countN ks)
+
+countL :: PNode -> Int
+countL (PNode _ _ ls ks) = length ls + sum (map countL ks)
 
 -- The 6 bits of a key at bit d.
 chunk :: Word64 -> Word64 -> Int -> Int
@@ -175,20 +209,14 @@ chunk hi lo d
         fromIntegral
             (((hi `unsafeShiftL` d) `unsafeShiftR` 58) .|. (lo `unsafeShiftR` (122 - d)))
 
--- Paints the slots of a level of 2^bits slots starting at depth: shorter
--- routes first so that longer ones win.
-paint
-    :: Int
-    -> (Word64 -> Word64 -> Int)
-    -> Word32
-    -> Int
-    -> [Route]
-    -> UArray Int Word32
-paint bits index def depth rs = runSTUArray $ do
-    m <- newArray (0, (1 `unsafeShiftL` bits) - 1) def
-    forM_ (sortOn (\(Route _ _ l _) -> l) rs) $ \(Route h o l v) -> do
-        let start = index h o
-            end = start + (1 `unsafeShiftL` (depth + bits - l)) - 1
+-- Values of the n direct-table slots from s0: def, then the routes,
+-- shorter ones first so that longer ones win.
+paintRange :: Int -> Int -> Word32 -> [Route] -> UArray Int Word32
+paintRange s0 n def rs = runSTUArray $ do
+    m <- newArray (0, n - 1) def
+    forM_ (sortOn (\(Route _ _ l _) -> l) rs) $ \r@(Route _ _ l v) -> do
+        let start = topIndex r - s0
+            end = start + (1 `unsafeShiftL` (dpBits - l)) - 1
         forM_ [start .. end] $ \i -> unsafeWrite m i v
     return m
 
@@ -197,7 +225,13 @@ build :: Int -> Word32 -> [Route] -> PNode
 build depth def rs = PNode vec leafvec (reverse leavesRev) kids
   where
     (shallow, deep) = partition (\(Route _ _ l _) -> l <= depth + stride) rs
-    defs = paint stride (\h o -> chunk h o depth) def depth shallow
+    defs = runSTUArray $ do
+        m <- newArray (0, 63 :: Int) def
+        forM_ (sortOn (\(Route _ _ l _) -> l) shallow) $ \(Route h o l v) -> do
+            let start = chunk h o depth
+                end = start + (1 `unsafeShiftL` (depth + stride - l)) - 1
+            forM_ [start .. end] $ \i -> unsafeWrite m i v
+        return m
     groups = M.fromListWith (++) [(chunk h o depth, [r]) | r@(Route h o _ _) <- deep]
     vec = M.foldlWithKey' (\v c _ -> setBit v c) 0 groups :: Word64
     kids = [build (depth + stride) (unsafeAt defs c) g | (c, g) <- M.toAscList groups]
@@ -217,41 +251,401 @@ layout
     -> Int
     -> Int
     -> Array Int a
+    -> M.Map a Word32
     -> ST s (Poptrie k a)
-layout dirDefs tops nNodes nLeaves vals = do
-    dirA <- newW32 dirSize
-    nodesA <- newW64 (3 * nNodes)
-    leavesA <- newW32 nLeaves
+layout dirDefs tops nNodes nLeaves vals ids = do
+    dirA <- newU 4 dirSize
+    nodesA <- newU 8 (3 * nNodes)
+    leavesA <- newU 4 nLeaves
     forM_ [0 .. dirSize - 1] $ \i ->
         unsafeWrite dirA i (leafFlag .|. unsafeAt dirDefs i)
     nextN <- newSTRef (length tops)
     nextL <- newSTRef 0
-    let place s (PNode vec lv ls ks) = do
-            b1 <- readSTRef nextN
-            writeSTRef nextN (b1 + length ks)
-            b0 <- readSTRef nextL
-            writeSTRef nextL (b0 + length ls)
-            zipWithM_ (unsafeWrite leavesA) [b0 ..] ls
-            unsafeWrite nodesA (3 * s) vec
-            unsafeWrite nodesA (3 * s + 1) lv
-            unsafeWrite
-                nodesA
-                (3 * s + 2)
-                (fromIntegral b0 .|. (fromIntegral b1 `unsafeShiftL` 32))
-            zipWithM_ place [b1 ..] ks
     forM_ (zip [0 ..] tops) $ \(s, (i, n)) -> do
         unsafeWrite dirA i (fromIntegral s)
-        place s n
+        place nodesA leavesA nextN nextL s n
     Poptrie
         <$> unsafeFreeze dirA
         <*> unsafeFreeze nodesA
         <*> unsafeFreeze leavesA
         <*> pure vals
+        <*> pure ids
+        <*> pure nNodes
+        <*> pure nLeaves
+        <*> pure (M.size ids)
   where
     dirSize = 1 `unsafeShiftL` dpBits
 
-newW32 :: Int -> ST s (STUArray s Int Word32)
-newW32 n = newArray (0, n - 1) 0
+-- Writes node n at index s; its children go to the next free indices.
+place
+    :: STUArray s Int Word64
+    -> STUArray s Int Word32
+    -> STRef s Int
+    -> STRef s Int
+    -> Int
+    -> PNode
+    -> ST s ()
+place nodesA leavesA nextN nextL = go
+  where
+    go s (PNode vec lv ls ks) = do
+        b1 <- readSTRef nextN
+        writeSTRef nextN (b1 + length ks)
+        b0 <- readSTRef nextL
+        writeSTRef nextL (b0 + length ls)
+        zipWithM_ (unsafeWrite leavesA) [b0 ..] ls
+        writeNode nodesA s vec lv b0 b1
+        zipWithM_ go [b1 ..] ks
 
-newW64 :: Int -> ST s (STUArray s Int Word64)
-newW64 n = newArray (0, n - 1) 0
+writeNode :: STUArray s Int Word64 -> Int -> Word64 -> Word64 -> Int -> Int -> ST s ()
+writeNode nodesA s vec lv b0 b1 = do
+    unsafeWrite nodesA (3 * s) vec
+    unsafeWrite nodesA (3 * s + 1) lv
+    unsafeWrite nodesA (3 * s + 2) (fromIntegral b0 .|. (fromIntegral b1 `unsafeShiftL` 32))
+
+----------------------------------------------------------------
+-- Updates
+
+-- New content of a direct-table slot.
+data Slot = SLeaf Word32 | SNode PNode
+
+-- | Updating a t'Poptrie' after its 'IPRTable' has changed at the given
+--   prefixes; it must be the table the t'Poptrie' was built from with only
+--   those prefixes inserted or deleted.
+update
+    :: (PoptrieKey k, Ord a)
+    => IPRTable k a -> [AddrRange k] -> Poptrie k a -> Either PoptrieError (Poptrie k a)
+update = updateWith defaultLimits
+
+-- | 'update' with the given limits.
+updateWith
+    :: (PoptrieKey k, Ord a)
+    => Limits
+    -> IPRTable k a
+    -> [AddrRange k]
+    -> Poptrie k a
+    -> Either PoptrieError (Poptrie k a)
+updateWith lim rt ps pt = case checkLimits lim (M.size ids') totalN totalL of
+    -- Garbage may be what overflows: start over from the table.
+    Just _ -> fromIPRTableWith lim rt
+    Nothing ->
+        Right (compactIfNeeded (runST (append pt slots inPlace addN addL ids' newVals)))
+  where
+    (qs, targets) = partitionEithers (map (classify rt pt) ps)
+    (slots, ids1, nv1) = L.foldl' (rebuildSlots rt) (M.empty, ptIds pt, []) qs
+    -- A rebuilt slot already covers the nodes under it.
+    targets' = [(n, d, a) | (s, n, d, a) <- mergeTargets targets, not (M.member s slots)]
+    (inPlace, ids', newVals) = L.foldl' (rebuildNode rt) ([], ids1, nv1) targets'
+    subtrees = [t | SNode t <- M.elems slots]
+    -- The root of a node rebuilt in place keeps its index.
+    addN = sum (map countN subtrees) + sum [countN t - 1 | (_, t) <- inPlace]
+    addL = sum (map countL subtrees) + sum [countL t | (_, t) <- inPlace]
+    totalN = numElements (ptNodes pt) `div` 3 + addN
+    totalL = numElements (ptLeaves pt) + addL
+
+-- What a changed prefix rebuilds: the direct-table slots it covers, or
+-- the deepest node above it that remains a node, as its slot, its path
+-- from the slot and an address in it.
+classify
+    :: PoptrieKey k
+    => IPRTable k a -> Poptrie k a -> AddrRange k -> Either (AddrRange k) (Int, [Int], k)
+classify rt pt p
+    | m <= dpBits = Left p
+    | d .&. leafFlag /= 0 = Left q
+    | otherwise = case L.dropWhileEnd (not . hasDeep) (zip path [dpBits, dpBits + stride ..]) of
+        [] -> Left q
+        kept -> Right (s, map fst kept, a)
+  where
+    m = mlen p
+    a = addr p
+    q = makeAddrRange a dpBits
+    hi = keyHi a
+    lo = keyLo a
+    s = fromIntegral (hi `unsafeShiftR` (64 - dpBits))
+    d = unsafeAt (ptDir pt) s
+    nodes = ptNodes pt
+    ~path = descend (fromIntegral d) dpBits
+    descend n dep
+        | m > dep + stride && testBit vec c =
+            n : descend (b1 + popCount (vec .&. (bit c - 1))) (dep + stride)
+        | otherwise = [n]
+      where
+        vec = unsafeAt nodes (3 * n)
+        c = chunk hi lo dep
+        b1 = fromIntegral (unsafeAt nodes (3 * n + 2) `unsafeShiftR` 32)
+    -- A node at dep is needed only for routes longer than dep.
+    hasDeep (_, dep) = any (\(r, _) -> mlen r > dep) (RT.within (makeAddrRange a dep) rt)
+
+-- Merges the targets in a slot into their deepest common node, as its
+-- slot, index, depth and an address in it.
+mergeTargets :: [(Int, [Int], k)] -> [(Int, Int, Int, k)]
+mergeTargets ts =
+    [ (s, last l, dpBits + stride * (length l - 1), a)
+    | (s, (l, a)) <- M.toList (M.fromListWith common [(s, (l, a)) | (s, l, a) <- ts])
+    ]
+  where
+    common (l1, a1) (l2, _) = (map fst (takeWhile (uncurry (==)) (zip l1 l2)), a1)
+
+-- Rebuilds from the table the node at depth dep that contains a.
+rebuildNode
+    :: (PoptrieKey k, Ord a)
+    => IPRTable k a
+    -> ([(Int, PNode)], M.Map a Word32, [a])
+    -> (Int, Int, k)
+    -> ([(Int, PNode)], M.Map a Word32, [a])
+rebuildNode rt (acc, ids, nv) (n, dep, a) = ((n, build dep def deep) : acc, ids1, nv1)
+  where
+    r = makeAddrRange a dep
+    cover = RT.lookup r rt
+    ins = [e | e@(k, _) <- RT.within r rt, mlen k > dep]
+    (ids1, nv1) = L.foldl' intern (ids, nv) (maybe id (:) cover (map snd ins))
+    def = maybe 0 (ids1 M.!) cover
+    deep = [toRoute k (ids1 M.! v) | (k, v) <- ins]
+
+-- Recomputes from the table the direct-table slots that a prefix covers.
+rebuildSlots
+    :: (PoptrieKey k, Ord a)
+    => IPRTable k a
+    -> (M.Map Int Slot, M.Map a Word32, [a])
+    -> AddrRange k
+    -> (M.Map Int Slot, M.Map a Word32, [a])
+rebuildSlots rt (acc, ids, nv) p = (M.union new acc, ids1, nv1)
+  where
+    -- A prefix longer than the direct table touches one slot.
+    q = makeAddrRange (addr p) (min (mlen p) dpBits)
+    cover = RT.lookup q rt
+    ins = RT.within q rt
+    (ids1, nv1) = L.foldl' intern (ids, nv) (maybe id (:) cover (map snd ins))
+    idOf v = ids1 M.! v
+    routes = [toRoute r (idOf v) | (r, v) <- ins]
+    (shallow, deep) = partition (\(Route _ _ l _) -> l <= dpBits) routes
+    s0 = fromIntegral (keyHi (addr q) `unsafeShiftR` (64 - dpBits))
+    n = 1 `unsafeShiftL` (dpBits - mlen q)
+    defs = paintRange s0 n (maybe 0 idOf cover) shallow
+    groups = M.fromListWith (++) [(topIndex r, [r]) | r <- deep]
+    new =
+        M.fromDistinctAscList
+            [ (s, maybe (SLeaf d) (SNode . build dpBits d) (M.lookup s groups))
+            | i <- [0 .. n - 1]
+            , let s = s0 + i
+                  d = unsafeAt defs i
+            ]
+
+intern :: Ord a => (M.Map a Word32, [a]) -> a -> (M.Map a Word32, [a])
+intern (ids, nv) v
+    | M.member v ids = (ids, nv)
+    | otherwise = (M.insert v (fromIntegral (M.size ids + 1)) ids, v : nv)
+
+-- Copies the arrays, rewrites the slots and appends the new subtrees; the
+-- subtrees replaced become garbage.
+append
+    :: Poptrie k a
+    -> M.Map Int Slot
+    -> [(Int, PNode)]
+    -> Int
+    -> Int
+    -> M.Map a Word32
+    -> [a]
+    -> ST s (Poptrie k a)
+append pt slots inPlace addN addL ids' newVals = do
+    let oldN = numElements (ptNodes pt) `div` 3
+        oldL = numElements (ptLeaves pt)
+        dir = ptDir pt
+        garbage =
+            [ subtreeSize (ptNodes pt) (fromIntegral d)
+            | s <- M.keys slots
+            , let d = unsafeAt dir s
+            , d .&. leafFlag == 0
+            ]
+                ++ [ (gn - 1, gl)
+                   | (n, _) <- inPlace
+                   , let (gn, gl) = subtreeSize (ptNodes pt) n
+                   ]
+    dirA <- grow 4 dir (numElements dir)
+    nodesA <- grow 8 (ptNodes pt) (3 * (oldN + addN))
+    leavesA <- grow 4 (ptLeaves pt) (oldL + addL)
+    nextN <- newSTRef oldN
+    nextL <- newSTRef oldL
+    forM_ (M.toList slots) $ \(s, c) -> case c of
+        SLeaf v -> unsafeWrite dirA s (leafFlag .|. v)
+        SNode t -> do
+            r <- readSTRef nextN
+            writeSTRef nextN (r + 1)
+            unsafeWrite dirA s (fromIntegral r)
+            place nodesA leavesA nextN nextL r t
+    forM_ inPlace $ \(n, t) -> place nodesA leavesA nextN nextL n t
+    dir' <- unsafeFreeze dirA
+    nodes' <- unsafeFreeze nodesA
+    leaves' <- unsafeFreeze leavesA
+    let vals
+            | null newVals = ptValues pt
+            | otherwise =
+                let vs = elems (ptValues pt) ++ reverse newVals
+                 in listArray (0, M.size ids' - 1) vs
+    return
+        pt
+            { ptDir = dir'
+            , ptNodes = nodes'
+            , ptLeaves = leaves'
+            , ptValues = vals
+            , ptIds = ids'
+            , ptLiveNodes = ptLiveNodes pt - sum (map fst garbage) + addN
+            , ptLiveLeaves = ptLiveLeaves pt - sum (map snd garbage) + addL
+            }
+
+-- Nodes and leaves of the subtree at node n.
+subtreeSize :: UArray Int Word64 -> Int -> (Int, Int)
+subtreeSize nodes = go
+  where
+    go n =
+        let vec = unsafeAt nodes (3 * n)
+            lv = unsafeAt nodes (3 * n + 1)
+            b1 = fromIntegral (unsafeAt nodes (3 * n + 2) `unsafeShiftR` 32)
+            kids = [go c | c <- [b1 .. b1 + popCount vec - 1]]
+         in (1 + sum (map fst kids), popCount lv + sum (map snd kids))
+
+----------------------------------------------------------------
+-- Compaction
+
+-- Compacts when garbage outgrows live data.
+compactIfNeeded :: Ord a => Poptrie k a -> Poptrie k a
+compactIfNeeded pt
+    | totalN - ptLiveNodes pt > max 1024 (ptLiveNodes pt) = compact pt
+    | totalL - ptLiveLeaves pt > max 4096 (ptLiveLeaves pt) = compact pt
+    | M.size (ptIds pt) > max 1024 (2 * ptBaseValues pt) = compact pt
+    | otherwise = pt
+  where
+    totalN = numElements (ptNodes pt) `div` 3
+    totalL = numElements (ptLeaves pt)
+
+-- | Copies the live nodes and leaves into new arrays and drops the values
+--   no longer used.
+compact :: Ord a => Poptrie k a -> Poptrie k a
+compact pt = runST $ do
+    let dir = ptDir pt
+        old = ptNodes pt
+        oldLv = ptLeaves pt
+        ndir = numElements dir
+        tops = [s | s <- [0 .. ndir - 1], unsafeAt dir s .&. leafFlag == 0]
+        nvals = M.size (ptIds pt)
+    dirA <- grow 4 dir ndir
+    nodesA <- newU 8 (3 * ptLiveNodes pt)
+    leavesA <- newU 4 (ptLiveLeaves pt)
+    nextN <- newSTRef (length tops)
+    nextL <- newSTRef 0
+    let copy s o = do
+            let vec = unsafeAt old (3 * o)
+                lv = unsafeAt old (3 * o + 1)
+                bs = unsafeAt old (3 * o + 2)
+                ob0 = fromIntegral (bs .&. 0xffffffff)
+                ob1 = fromIntegral (bs `unsafeShiftR` 32)
+                nk = popCount vec
+                nl = popCount lv
+            b1 <- readSTRef nextN
+            writeSTRef nextN (b1 + nk)
+            b0 <- readSTRef nextL
+            writeSTRef nextL (b0 + nl)
+            forM_ [0 .. nl - 1] $ \i -> unsafeWrite leavesA (b0 + i) (unsafeAt oldLv (ob0 + i))
+            writeNode nodesA s vec lv b0 b1
+            forM_ [0 .. nk - 1] $ \i -> copy (b1 + i) (ob1 + i)
+    forM_ (zip [0 ..] tops) $ \(s, slot) -> do
+        unsafeWrite dirA slot (fromIntegral s)
+        copy s (fromIntegral (unsafeAt dir slot))
+    n <- readSTRef nextN
+    l <- readSTRef nextL
+    when (n /= ptLiveNodes pt || l /= ptLiveLeaves pt) $
+        error "Data.IP.RouteTable.Poptrie.compact: live counts disagree"
+    -- Renumbers the values still used by a leaf.
+    used <- newU 4 (nvals + 1)
+    forM_ [0 .. nvals] $ \i -> unsafeWrite used i 0
+    forM_ [0 .. l - 1] $ \i -> unsafeRead leavesA i >>= markUsed used
+    forM_ [0 .. ndir - 1] $ \i -> do
+        d <- unsafeRead dirA i
+        when (d .&. leafFlag /= 0) $ markUsed used (d .&. complement leafFlag)
+    next <- newSTRef (1 :: Word32)
+    forM_ [1 .. nvals] $ \i -> do
+        u <- unsafeRead used i
+        when (u /= 0) $ do
+            j <- readSTRef next
+            writeSTRef next (j + 1)
+            unsafeWrite used i j
+    forM_ [0 .. l - 1] $ \i ->
+        unsafeRead leavesA i >>= renumber used >>= unsafeWrite leavesA i
+    forM_ [0 .. ndir - 1] $ \i -> do
+        d <- unsafeRead dirA i
+        when (d .&. leafFlag /= 0) $
+            renumber used (d .&. complement leafFlag) >>= unsafeWrite dirA i . (leafFlag .|.)
+    usedF <- freeze32 used
+    let vs = [v | (i, v) <- zip [1 ..] (elems (ptValues pt)), unsafeAt usedF i /= 0]
+        nv = length vs
+    dir' <- unsafeFreeze dirA
+    nodes' <- unsafeFreeze nodesA
+    leaves' <- unsafeFreeze leavesA
+    return
+        Poptrie
+            { ptDir = dir'
+            , ptNodes = nodes'
+            , ptLeaves = leaves'
+            , ptValues = listArray (0, nv - 1) vs
+            , ptIds = M.fromList (zip vs [1 ..])
+            , ptLiveNodes = n
+            , ptLiveLeaves = l
+            , ptBaseValues = nv
+            }
+
+----------------------------------------------------------------
+-- A RIB with its FIB
+
+-- | An 'IPRTable' (the RIB) together with a t'Poptrie' built from it (the
+--   FIB), updated together.
+data Table k a = Table
+    { rib :: IPRTable k a
+    -- ^ The routes.
+    , fib :: Poptrie k a
+    -- ^ The table for lookups.
+    }
+
+-- | Building a t'Table' from an 'IPRTable'.
+fromRIB :: (PoptrieKey k, Ord a) => IPRTable k a -> Either PoptrieError (Table k a)
+fromRIB r = Table r <$> fromIPRTable r
+
+-- | Inserting a route, updating only the part of the t'Poptrie' it affects.
+insert
+    :: (PoptrieKey k, Ord a)
+    => AddrRange k -> a -> Table k a -> Either PoptrieError (Table k a)
+insert k v (Table r f) = Table r' <$> update r' [k] f
+  where
+    r' = RT.insert k v r
+
+-- | Deleting a route, updating only the part of the t'Poptrie' it affects.
+delete
+    :: (PoptrieKey k, Ord a)
+    => AddrRange k -> Table k a -> Either PoptrieError (Table k a)
+delete k (Table r f) = Table r' <$> update r' [k] f
+  where
+    r' = RT.delete k r
+
+----------------------------------------------------------------
+-- Arrays
+
+-- An uninitialized array of n elements of sz bytes.
+newU :: Int -> Int -> ST s (STUArray s Int e)
+newU (I# sz) n@(I# n#) = ST $ \s0 -> case newByteArray# (sz *# n#) s0 of
+    (# s1, mba #) -> (# s1, STUArray 0 (n - 1) n mba #)
+
+-- A new array of n elements of sz bytes, starting with a copy of a.
+grow :: Int -> UArray Int e -> Int -> ST s (STUArray s Int e)
+grow sz@(I# sz#) (UArray _ _ (I# m) ba) n = do
+    STUArray l u k mba <- newU sz n
+    ST $ \s0 -> case copyByteArray# ba 0# mba 0# (sz# *# m) s0 of
+        s1 -> (# s1, STUArray l u k mba #)
+
+freeze32 :: STUArray s Int Word32 -> ST s (UArray Int Word32)
+freeze32 = unsafeFreeze
+
+markUsed :: STUArray s Int Word32 -> Word32 -> ST s ()
+markUsed used v = when (v /= 0) $ unsafeWrite used (fromIntegral v) 1
+
+renumber :: STUArray s Int Word32 -> Word32 -> ST s Word32
+renumber used v
+    | v == 0 = return 0
+    | otherwise = unsafeRead used (fromIntegral v)

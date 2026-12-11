@@ -10,13 +10,19 @@ import Data.IP.RouteTable.Poptrie (Poptrie, PoptrieError (..))
 import qualified Data.IP.RouteTable.Poptrie as PT
 import Data.IP.RouteTable.Poptrie.Internal (
     Limits (..),
+    compact,
     defaultLimits,
     fromIPRTableWith,
+    ptValues,
+    updateWith,
  )
+import Data.Foldable (toList)
+import Data.List (nub)
 import Data.Word
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
 import Test.QuickCheck hiding ((.&.))
+import qualified Test.QuickCheck as Q
 
 ----------------------------------------------------------------
 -- Generators: routes are clustered around a few bases so that they nest
@@ -85,12 +91,72 @@ sameAsRIB width rs qs =
     rib = RT.fromList rs
     fib = build (PT.fromIPRTable rib)
 
-build :: Either PoptrieError (Poptrie k a) -> Poptrie k a
+build :: Either PoptrieError b -> b
 build = either (error . show) id
 
 -- Builds with the given limits, and reports only success or the error.
 withLimits :: Limits -> [(AddrRange IPv4, Int)] -> Either PoptrieError ()
 withLimits lim rs = () <$ fromIPRTableWith lim (RT.fromList rs)
+
+-- A change to a table.
+data Op k = Ins (AddrRange k) Int | Del (AddrRange k)
+    deriving (Show)
+
+opKey :: Op k -> AddrRange k
+opKey (Ins k _) = k
+opKey (Del k) = k
+
+-- Changes near the routes of the table, with values old and new.
+genOps :: RT.Routable a => Int -> (Integer -> a) -> [(AddrRange a, Int)] -> Gen [Op a]
+genOps width toAddr rs = do
+    fresh <- genTable width toAddr
+    let pool = map fst (rs ++ fresh)
+    replicateM 40 $
+        if null pool
+            then return (Del (makeAddrRange (toAddr 0) 0))
+            else do
+                k <- elements pool
+                v <- choose (1, 2000)
+                elements [Ins k v, Del k]
+
+-- Applying the changes one by one to a Table agrees with the RIB at each
+-- step, and with a fresh build at the end.
+tableAgrees
+    :: (PT.PoptrieKey k, Show k)
+    => Int
+    -> (Integer -> k)
+    -> (k -> Integer)
+    -> [(AddrRange k, Int)]
+    -> [Op k]
+    -> Property
+tableAgrees width toAddr fromAddr rs ops = go t0 ops
+  where
+    t0 = build (PT.fromRIB (RT.fromList rs))
+    near k = map toAddr (filter ok [lo, hi, lo - 1, hi + 1])
+      where
+        lo = fromAddr (addr k)
+        hi = lo .|. (bit (width - mlen k) - 1)
+    ok x = x >= 0 && x < bit width
+    agree t qs =
+        conjoin
+            [ counterexample (show q) (PT.lookup q (PT.fib t) === RT.lookup (makeAddrRange q width) (PT.rib t))
+            | q <- qs
+            ]
+    go t [] =
+        let fresh = build (PT.fromIPRTable (PT.rib t))
+            qs = concatMap (near . fst) (RT.toList (PT.rib t) ++ rs) ++ map (toAddr . (* 7919)) [0 .. 200]
+            -- Compaction also checks the counts of live nodes and leaves.
+            packed = compact (PT.fib t)
+         in conjoin
+                [ counterexample (show q) (PT.lookup q (PT.fib t) === PT.lookup q fresh)
+                    Q..&&. PT.lookup q packed === PT.lookup q fresh
+                | q <- filter (ok . fromAddr) qs
+                ]
+    go t (o : os) =
+        let t' = build (apply o t)
+         in counterexample (show o) (agree t' (near (opKey o))) Q..&&. go t' os
+    apply (Ins k v) = PT.insert k v
+    apply (Del k) = PT.delete k
 
 ----------------------------------------------------------------
 
@@ -143,3 +209,39 @@ spec = do
             withLimits lim{limitNodes = 0} rs `shouldBe` Left TooManyNodes
         it "reports too many leaves" $
             withLimits lim{limitLeaves = 3} rs `shouldBe` Left TooManyLeaves
+    describe "Table" $ modifyMaxSuccess (const 100) $ do
+        prop "stays consistent through inserts and deletes (IPv4)" $
+            forAll (genTable 32 v4) $ \rs ->
+                forAll (genOps 32 v4 rs) $ tableAgrees 32 v4 (fromIntegral . fromIPv4w) rs
+        prop "stays consistent through inserts and deletes (IPv6)" $
+            forAll (genTable 128 v6) $ \rs ->
+                forAll (genOps 128 v6 rs) $ tableAgrees 128 v6 fromV6 rs
+    describe "update" $ do
+        prop "applies a batch of changes at once" $
+            forAll (genTable 32 v4) $ \rs ->
+                forAll (genOps 32 v4 rs) $ \ops ->
+                    let rt0 = RT.fromList rs
+                        rt1 = foldl (\t o -> case o of Ins k v -> RT.insert k v t; Del k -> RT.delete k t) rt0 ops
+                        pt' = build (PT.update rt1 (map opKey ops) (build (PT.fromIPRTable rt0)))
+                        qs = [v4 (x * 104729) | x <- [0 .. 2000]] ++ [addr k | o <- ops, let k = opKey o]
+                     in conjoin [counterexample (show q) (PT.lookup q pt' === RT.lookup (makeAddrRange q 32) rt1) | q <- qs]
+        it "reports overflowing limits" $ do
+            let rt0 = RT.fromList [("10.0.0.0/8", 1 :: Int)] :: RT.IPRTable IPv4 Int
+                rt1 = RT.insert "10.1.2.0/24" 2 rt0
+                pt0 = build (PT.fromIPRTable rt0)
+            () <$ updateWith defaultLimits{limitNodes = 0} rt1 ["10.1.2.0/24"] pt0
+                `shouldBe` Left TooManyNodes
+            () <$ updateWith defaultLimits{limitValues = 1} rt1 ["10.1.2.0/24"] pt0
+                `shouldBe` Left TooManyValues
+    describe "compact" $ do
+        it "drops unused values and keeps lookups" $ do
+            let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral i :: Int) | i <- [0 .. 99]]
+                rt0 = RT.fromList rs
+                rt1 = RT.fromList [(k, v + 1000) | (k, v) <- rs]
+                pt1 = build (PT.update rt1 (map fst rs) (build (PT.fromIPRTable rt0)))
+                pt2 = compact pt1
+                qs = [v4 (0x0a000000 + i * 256 + 1) | i <- [0 .. 99]]
+            length (nub (toList (ptValues pt2))) `shouldBe` 100
+            length (toList (ptValues pt2)) `shouldBe` 100
+            map (`PT.lookup` pt2) qs `shouldBe` map (`PT.lookup` pt1) qs
+            map (`PT.lookup` pt2) qs `shouldBe` map Just [1000 .. 1099]
