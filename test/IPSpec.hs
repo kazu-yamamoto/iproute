@@ -150,7 +150,7 @@ spec = do
             evaluate (fromEnum ("1::" :: IPv6)) `shouldThrow` anyErrorCall
             evaluate (toEnum (-1) :: IPv6) `shouldThrow` anyErrorCall
         prop "IPv6 enumFromTo is consistent with Integer" $ \x (Small n) ->
-            let y = toEnum (fromEnum (x :: IPv4) `mod` 0x10000) :: IPv6
+            let y = toEnum (fromIntegral (fromIPv4w x) `mod` 0x10000) :: IPv6
                 z = toEnum (fromEnum y + (abs n :: Int)) :: IPv6
              in map fromEnum [y .. z] == [fromEnum y .. fromEnum z]
 
