@@ -7,8 +7,9 @@ This library handles both IPv4 and IPv6 addresses and ranges (`Data.IP`).
 It provides two kinds of routing tables for longest-prefix match:
 
 - `Data.IP.RIB` (also `Data.IP.RouteTable`): a routing table that can be
-  updated, a finite map (or an associative array) based on the longest
-  match. Its algorithm is described in
+  updated, based on Radish, a kind of PATRICIA tree.  It looks up the
+  value of the longest range that contains a given address.  Its algorithm
+  is described in
   "[Radish -- A Simple Routing Table Structure for CIDR](https://mew.org/~kazu/doc/paper/radish.pdf)".
 - `Data.IP.FIB`: a compact, read-only forwarding table built from a RIB
   for fast lookups. It is currently based on
