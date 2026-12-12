@@ -3,6 +3,7 @@
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE NoStrict #-}
 
+-- | Builders that render IP addresses in their text form.
 module Data.IP.Builder (
     -- * 'P.BoundedPrim' 'B.Builder's for general, IPv4 and IPv6 addresses.
     ipBuilder,

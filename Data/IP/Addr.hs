@@ -74,7 +74,10 @@ instance Show IP where
 ----------------------------------------------------------------
 
 -- This is host byte order
+-- | An IPv4 address as a 'Word32' in host byte order.
 type IPv4Addr = Word32
+
+-- | An IPv6 address as four 'Word32' values in host byte order.
 type IPv6Addr = (Word32, Word32, Word32, Word32)
 
 -- |
@@ -274,10 +277,10 @@ showIPv4 :: IPv4 -> ShowS
 showIPv4 = foldr1 (.) . L.intersperse (showChar '.') . map showInt . fromIPv4
 
 -- | Show an IPv6 address in the most appropriate notation, based on recommended
--- representation proposed by <http://tools.ietf.org/html/rfc5952 RFC 5952>.
+-- representation proposed by <https://www.rfc-editor.org/rfc/rfc5952 RFC 5952>.
 --
 -- /The implementation is completely compatible with the current implementation
--- of the `inet_ntop` function in glibc./
+-- of the @inet_ntop@ function in glibc./
 showIPv6 :: IPv6 -> ShowS
 showIPv6 ip@(IP6 (a1, a2, a3, a4))
     -- IPv4-Mapped IPv6 Address
@@ -310,7 +313,7 @@ showIPv6 ip@(IP6 (a1, a2, a3, a4))
 -- |
 --   The 'toIPv4' function returns the 'IPv4' address corresponding to the given
 --   list of 'Int' octets.  The function is strict in the four elements of the
---   list.  An error is returned if the list has a differnet length.  The input
+--   list.  An error is returned if the list has a different length.  The input
 --   elements are silently truncated to their 8 least-significant bits before they
 --   are combined to form the IPv4 address.
 --
@@ -343,9 +346,9 @@ toIPv4w w = IP4 w
 -- |
 --   The 'toIPv6' function returns the 'IPv6' address corresponding to the given
 --   list of eight 16-bit 'Int's.  The function is strict in the eight elements of
---   the list.  An error is returned if the list has a differnet length.  The
+--   the list.  An error is returned if the list has a different length.  The
 --   input elements are in host byte order and are silently truncated to their 16
---   least-signicant bits before they are combined to form the IPv6 address.
+--   least-significant bits before they are combined to form the IPv6 address.
 --
 -- >>> toIPv6 [0x2001,0xDB8,0,0,0,0,0,1]
 -- 2001:db8::1
@@ -362,8 +365,8 @@ toIPv6 _ = error "toIPv6 field list length != 8"
 -- |
 --   The 'toIPv6b' function returns the IPv6 address corresponding to the given
 --   list of sixteen 'Int' octets.  The function is strict in the sixteen elements
---   of the list.  An error is returned if the list has a differnet length.  The
---   input elements are silently truncated to their 8 least-signicant bits before
+--   of the list.  An error is returned if the list has a different length.  The
+--   input elements are silently truncated to their 8 least-significant bits before
 --   they are combined to form the IPv6 address.
 --
 -- >>> toIPv6b [0x20,0x01,0xD,0xB8,0,0,0,0,0,0,0,0,0,0,0,1]
@@ -448,7 +451,7 @@ fromIPv4 (IP4 w) = [split w 0o30, split w 0o20, split w 0o10, split w 0]
 
 -- |
 --   The 'fromIPv4w' function returns a single 'Word32' value corresponding to the
---   given the 'IPv4' address.  Unlike the 'toHostAddress' function, the returned
+--   given 'IPv4' address.  Unlike the 'toHostAddress' function, the returned
 --   value is strictly evaluated, and is not converted to network byte order.
 --
 -- >>> fromIPv4w (toIPv4 [0xc0,0,2,1]) == 0xc0000201
@@ -460,7 +463,7 @@ fromIPv4w (IP4 !ip4rep) = ip4rep
 {-# INLINE fromIPv4w #-}
 
 -- |
---   The 'fromIPv6' function returns a list eight 'Int's in host byte order
+--   The 'fromIPv6' function returns a list of eight 'Int's in host byte order
 --   corresponding to the eight 16-bit fragments of the given IPv6 address.
 --
 -- >>> fromIPv6 (toIPv6 [0x2001,0xDB8,0,0,0,0,0,1])
@@ -743,7 +746,7 @@ fromHostAddress6 = IP6
 toHostAddress6 :: IPv6 -> HostAddress6
 toHostAddress6 (IP6 addr6) = addr6
 
--- | Convert IPv4 address to IPv4-embedded-in-IPv6
+-- | Convert an IPv4 address to an IPv4-mapped IPv6 address (@::ffff:a.b.c.d@).
 ipv4ToIPv6 :: IPv4 -> IPv6
 ipv4ToIPv6 (IP4 w) = IP6 (0, 0, 0xffff, w)
 
@@ -767,7 +770,7 @@ ipv6ToIPv4 _ = Nothing
 --   A socket listening on IPv6 reports an IPv4 peer as an IPv4-mapped
 --   'IPv6' address.  Use 'ipv6ToIPv4' to look it up in an 'IPv4' table.
 --
---   Since: 1.7.4.
+--   @since 1.7.4
 fromSockAddr :: SockAddr -> Maybe (IP, PortNumber)
 fromSockAddr (SockAddrInet pn ha) = Just (IPv4 (fromHostAddress ha), pn)
 fromSockAddr (SockAddrInet6 pn _ ha6 _) = Just (IPv6 (fromHostAddress6 ha6), pn)
@@ -775,7 +778,7 @@ fromSockAddr _ = Nothing
 
 -- | Convert 'IP' to 'SockAddr'.
 --
---   Since: 1.7.8.
+--   @since 1.7.8
 toSockAddr :: (IP, PortNumber) -> SockAddr
 toSockAddr (IPv4 addr4, pn) = SockAddrInet pn (toHostAddress addr4)
 toSockAddr (IPv6 addr6, pn) = SockAddrInet6 pn 0 (toHostAddress6 addr6) 0

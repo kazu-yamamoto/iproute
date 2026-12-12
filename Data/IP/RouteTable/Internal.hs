@@ -1,11 +1,8 @@
 {-# LANGUAGE DeriveGeneric #-}
 
 -- |
---   IP routing table is a tree of 'AddrRange'
---   to search one of them on the longest
---   match base. It is a kind of TRIE with one
---   way branching removed. Both IPv4 and IPv6
---   are supported.
+--   Internals of "Data.IP.RouteTable", a Radish tree of 'AddrRange'
+--   for longest-prefix match on IPv4 and IPv6.
 module Data.IP.RouteTable.Internal where
 
 import Control.Applicative hiding (empty)
@@ -32,13 +29,13 @@ import Prelude hiding (lookup)
 --   A class to contain IPv4 and IPv6.
 class Addr a => Routable a where
     -- |
-    --       The 'intToTBit' function takes 'Int' and returns an 'Routable' address
+    --       The 'intToTBit' function takes 'Int' and returns a 'Routable' address
     --       whose only n-th bit is set.
     intToTBit :: Int -> a
 
     -- |
-    --       The 'isZero' function takes an 'Routable' address and an test bit
-    --       'Routable' address and returns 'True' is the bit is unset,
+    --       The 'isZero' function takes a 'Routable' address and a test bit
+    --       'Routable' address and returns 'True' if the bit is unset,
     --       otherwise returns 'False'.
     isZero :: a -> a -> Bool
 
@@ -66,8 +63,8 @@ intToTBitIPv6 len = IP6W h l
 ----------------------------------------------------------------
 
 -- |
---   The Tree structure for IP routing table based on TRIE with
---   one way branching removed. This is an abstract data type,
+--   The Radish tree for an IP routing table: a TRIE with one-way
+--   branching removed, as PATRICIA is.  This is an abstract data type,
 --   so you cannot touch its inside. Please use 'insert' or 'lookup', instead.
 data IPRTable k a
     = Nil
@@ -99,12 +96,13 @@ instance Traversable (IPRTable k) where
 -- | Note that Semigroup and Monoid instances are right-biased.
 --   That is, if both arguments have the same key, the value from the right
 --   argument will be used.
---   Since: 1.7.5
+--
+--   @since 1.7.5
 instance Routable k => Semigroup (IPRTable k a) where
     a <> b = foldlWithKey (\rt k v -> insert k v rt) a b
     stimes = stimesIdempotent
 
--- | Since: 1.7.5
+-- | @since 1.7.5
 instance Routable k => Monoid (IPRTable k a) where
     mempty = empty
     mappend = (<>)
@@ -361,12 +359,12 @@ findMatch k1 (Node k2 (Just vl) l r)
 
 -- |
 --   The 'fromList' function creates a new IP routing table from
---   a list of a pair of 'IPrange' and value.
+--   a list of pairs of 'AddrRange' and value.
 fromList :: Routable k => [(AddrRange k, a)] -> IPRTable k a
 fromList = L.foldl' (\s (k, v) -> insert k v s) empty
 
 -- |
---   The 'toList' function creates a list of a pair of 'AddrRange' and
+--   The 'toList' function creates a list of pairs of 'AddrRange' and
 --   value from an IP routing table. The list is sorted by 'AddrRange'.
 --
 -- >>> let rt = fromList [("10.128.0.0/16",3),("10.0.0.0/8",1),("10.1.0.0/16",2)] :: IPRTable IPv4 Int
@@ -383,9 +381,9 @@ foldt func v rt@(Node _ _ l r) = foldt func (foldt func (func rt v) l) r
 
 -- | /O(n)/. Fold the keys and values in the IPRTable using the given
 --   left-associative binary operator, in the order of 'AddrRange'.
---   This function is equivalent to Data.Map.foldlWithKey with necessary to
---   IPRTable changes.
---   Since: 1.7.5
+--   This is the counterpart of 'Data.Map.foldlWithKey' for 'IPRTable'.
+--
+--   @since 1.7.5
 --
 -- >>> let rt = fromList [("10.128.0.0/16",3),("10.0.0.0/8",1),("10.1.0.0/16",2)] :: IPRTable IPv4 Int
 -- >>> foldlWithKey (\ks k _ -> k : ks) [] rt
@@ -400,9 +398,9 @@ foldlWithKey f zr = go zr
 
 -- | /O(n)/. Fold the keys and values in the IPRTable using the given
 --   right-associative binary operator, in the order of 'AddrRange'.
---   This function is equivalent to Data.Map.foldrWithKey with necessary to
---   IPRTable changes.
---   Since: 1.7.5
+--   This is the counterpart of 'Data.Map.foldrWithKey' for 'IPRTable'.
+--
+--   @since 1.7.5
 --
 -- >>> let rt = fromList [("10.128.0.0/16",3),("10.0.0.0/8",1),("10.1.0.0/16",2)] :: IPRTable IPv4 Int
 -- >>> foldrWithKey (\k _ ks -> k : ks) [] rt

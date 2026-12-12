@@ -57,9 +57,9 @@ mapRange (AddrRange a len) = AddrRange (ipv4ToIPv6 a) len'
 
 -- |
 --   The Addr range consists of an address and a mask length.
---   Use 'mask' to get the contiguous mask.
+--   Use 'Data.IP.mask' to get the contiguous mask.
 --
---   To create this, use 'makeAddrRange' or 'read' @\"192.0.2.0/24\"@ :: 'AddrRange' 'IPv4'.
+--   To create this, use 'Data.IP.makeAddrRange' or 'read' @\"192.0.2.0/24\"@ :: 'AddrRange' 'IPv4'.
 --   Also, @\"192.0.2.0/24\"@ can be used as literal with OverloadedStrings.
 --
 -- >>> read "192.0.2.1/24" :: AddrRange IPv4

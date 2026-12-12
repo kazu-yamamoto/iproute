@@ -13,7 +13,7 @@ import Data.IP.Range
 class Eq a => Addr a where
     -- |
     --       The 'masked' function takes an 'Addr' and a contiguous
-    --       mask and returned a masked 'Addr'.
+    --       mask and returns a masked 'Addr'.
     masked :: a -> a -> a
 
     -- |
@@ -81,7 +81,7 @@ mask = intToMask . mlen
 {-# INLINE mask #-}
 
 -- |
---   The 'isMatchedTo' function take an 'Addr' address and an 'AddrRange',
+--   The 'isMatchedTo' function takes an 'Addr' address and an 'AddrRange',
 --   and returns 'True' if the range contains the address.
 --
 -- >>> ("127.0.2.0" :: IPv4) `isMatchedTo` makeAddrRange "127.0.2.1" 24
@@ -98,7 +98,7 @@ isMatchedTo :: Addr a => a -> AddrRange a -> Bool
 isMatchedTo a r = a `masked` mask r == addr r
 
 -- |
---   The 'makeAddrRange' functions takes an 'Addr' address and a mask
+--   The 'makeAddrRange' function takes an 'Addr' address and a mask
 --   length. It creates a bit mask from the mask length and masks
 --   the 'Addr' address, then returns 'AddrRange' made of them.
 --   A mask length out of range is clamped to it: a negative length
@@ -142,7 +142,7 @@ addrRange ad len
     | otherwise = Just $ makeAddrRange ad len
 {-# INLINE addrRange #-}
 
--- | Convert IPv4 range to IPV4-embedded-in-IPV6 range
+-- | Convert an IPv4 range to the IPv4-mapped IPv6 range.
 ipv4RangeToIPv6 :: AddrRange IPv4 -> AddrRange IPv6
 ipv4RangeToIPv6 range =
     makeAddrRange (ipv4ToIPv6 ip) (masklen + 96)
@@ -150,8 +150,8 @@ ipv4RangeToIPv6 range =
     (ip, masklen) = addrRangePair range
 
 -- |
---   The 'unmakeAddrRange' functions take a 'AddrRange' and
---   returns the network address and a mask length.
+--   The 'addrRangePair' function takes an 'AddrRange' and
+--   returns the network address and the mask length.
 --
 -- >>> addrRangePair ("127.0.0.0/8" :: AddrRange IPv4)
 -- (127.0.0.0,8)
