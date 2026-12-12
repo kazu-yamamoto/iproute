@@ -33,6 +33,9 @@
 -- >>> let t2 = t0 >>= applyChanges [Insert "10.1.0.0/16" 'b', Insert "10.2.0.0/16" 'c', Delete "10.0.0.0/8"]
 -- >>> (\t -> map (`lookup` fib t) ["10.1.2.3", "10.2.3.4", "10.3.4.5"]) <$> t2
 -- Right [Just 'b',Just 'c',Nothing]
+--
+-- Older versions stay valid.  Updating the newest one is cheaper, since it
+-- appends to the arrays it shares with them, while an older one copies them.
 module Data.IP.RouteTable.Poptrie (
     -- * Poptrie
     Poptrie,

@@ -219,6 +219,21 @@ spec = do
         prop "stays consistent through inserts and deletes (IPv6)" $
             forAll (genTable 128 v6) $ \rs ->
                 forAll (genOps 128 v6 rs) $ tableAgrees 128 v6 fromV6 rs
+        prop "keeps older versions intact when they are updated again" $
+            forAll (genTable 32 v4) $ \rs ->
+                forAll (genOps 32 v4 rs) $ \ops ->
+                    let step t (Ins k v) = build (PT.insert k v t)
+                        step t (Del k) = build (PT.delete k t)
+                        chain = scanl step (build (PT.fromRIB (RT.fromList rs))) ops
+                        -- Each branch starts from a version that is no longer the newest.
+                        branches = zipWith step chain (reverse ops)
+                        qs = [v4 (x * 104729) | x <- [0 .. 300]] ++ [addr (opKey o) | o <- ops]
+                        agree t =
+                            conjoin
+                                [ counterexample (show q) (PT.lookup q (PT.fib t) === RT.lookup (makeAddrRange q 32) (PT.rib t))
+                                | q <- qs
+                                ]
+                     in foldr seq () chain `seq` foldr seq () branches `seq` conjoin (map agree (chain ++ branches))
     describe "limitsFor" $ do
         let triple l = (limitValues l, limitNodes l, limitLeaves l)
         it "keeps the 32-bit indices on 64-bit platforms" $

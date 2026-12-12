@@ -9,6 +9,7 @@ module Data.IP.RouteTable.Poptrie.Internal where
 
 import Control.Monad (forM_, when, zipWithM_)
 import Control.Monad.ST (ST, runST)
+import Control.Monad.ST.Unsafe (unsafeIOToST)
 import Data.Array (Array, elems, listArray)
 import Data.Array.Base (
     STUArray (..),
@@ -17,11 +18,13 @@ import Data.Array.Base (
     unsafeAt,
     unsafeFreeze,
     unsafeRead,
+    unsafeThawSTUArray,
     unsafeWrite,
  )
 import Data.Array.ST (newArray, runSTUArray)
 import Data.Bits
 import Data.Either (partitionEithers)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List (partition, sortOn)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
@@ -71,6 +74,13 @@ data Poptrie k a = Poptrie
     -- ^ Three words per node: child bitmap, leaf bitmap, leaf base .|. child base << 32
     , ptLeaves :: UArray Int Word32
     -- ^ Leaves: value index + 1, or 0 for no route
+    , ptNodeCount :: Int
+    -- ^ Nodes in use; the rest of 'ptNodes' is room for appending
+    , ptLeafCount :: Int
+    -- ^ Leaves in use
+    , ptTip :: IORef (Int, Int)
+    -- ^ The counts of the newest t'Poptrie' sharing the arrays: only it
+    --   may append to them, since the others do not look beyond their counts
     , ptValues :: Array Int a
     -- ^ Distinct values
     , ptIds :: M.Map a Word32
@@ -277,15 +287,24 @@ layout dirDefs tops nNodes nLeaves vals ids = do
     forM_ (zip [0 ..] tops) $ \(s, (i, n)) -> do
         unsafeWrite dirA i (fromIntegral s)
         place nodesA leavesA nextN nextL s n
-    Poptrie
-        <$> unsafeFreeze dirA
-        <*> unsafeFreeze nodesA
-        <*> unsafeFreeze leavesA
-        <*> pure vals
-        <*> pure ids
-        <*> pure nNodes
-        <*> pure nLeaves
-        <*> pure (M.size ids)
+    dir' <- unsafeFreeze dirA
+    nodes' <- unsafeFreeze nodesA
+    leaves' <- unsafeFreeze leavesA
+    tip <- unsafeIOToST (newIORef (nNodes, nLeaves))
+    return
+        Poptrie
+            { ptDir = dir'
+            , ptNodes = nodes'
+            , ptLeaves = leaves'
+            , ptNodeCount = nNodes
+            , ptLeafCount = nLeaves
+            , ptTip = tip
+            , ptValues = vals
+            , ptIds = ids
+            , ptLiveNodes = nNodes
+            , ptLiveLeaves = nLeaves
+            , ptBaseValues = M.size ids
+            }
   where
     dirSize = 1 `unsafeShiftL` dpBits
 
@@ -341,19 +360,21 @@ updateWith lim rt ps pt = case checkLimits lim (M.size ids') totalN totalL of
     -- Garbage may be what overflows: start over from the table.
     Just _ -> fromIPRTableWith lim rt
     Nothing ->
-        Right (compactIfNeeded (runST (append pt slots inPlace addN addL ids' newVals)))
+        Right (compactIfNeeded (runST (append lim pt slots rebuilt newN addL ids' newVals)))
   where
     (qs, targets) = partitionEithers (map (classify rt pt) ps)
     (slots, ids1, nv1) = L.foldl' (rebuildSlots rt) (M.empty, ptIds pt, []) qs
     -- A rebuilt slot already covers the nodes under it.
-    targets' = [(n, d, a) | (s, n, d, a) <- mergeTargets targets, not (M.member s slots)]
-    (inPlace, ids', newVals) = L.foldl' (rebuildNode rt) ([], ids1, nv1) targets'
+    targets' = [t | t@(s, _, _, _) <- mergeTargets targets, not (M.member s slots)]
+    (rebuilt, ids', newVals) = L.foldl' (rebuildNode rt) ([], ids1, nv1) targets'
     subtrees = [t | SNode t <- M.elems slots]
-    -- The root of a node rebuilt in place keeps its index.
-    addN = sum (map countN subtrees) + sum [countN t - 1 | (_, t) <- inPlace]
-    addL = sum (map countL subtrees) + sum [countL t | (_, t) <- inPlace]
-    totalN = numElements (ptNodes pt) `div` 3 + addN
-    totalL = numElements (ptLeaves pt) + addL
+    newN = sum (map countN subtrees) + sum [countN t | Rebuilt _ _ _ _ t <- rebuilt]
+    -- The nodes above a rebuilt node are copied with their siblings.
+    copied = sum [sum (map children (init l)) | Rebuilt _ _ _ l _ <- rebuilt]
+    children n = popCount (unsafeAt (ptNodes pt) (3 * n))
+    addL = sum (map countL subtrees) + sum [countL t | Rebuilt _ _ _ _ t <- rebuilt]
+    totalN = ptNodeCount pt + newN + copied
+    totalL = ptLeafCount pt + addL
 
 -- What a changed prefix rebuilds: the direct-table slots it covers, or
 -- the deepest node above it that remains a node, as its slot, its path
@@ -391,11 +412,11 @@ classify rt pt p
     -- A node at dep is needed only for routes longer than dep.
     hasDeep dep = any (\(r, _) -> mlen r > dep) (RT.within (makeAddrRange a dep) rt)
 
--- Drops the targets under another one, as their slot, index, depth and an
+-- Drops the targets under another one, as their slot, path, depth and an
 -- address in them; the others are disjoint subtrees.
-mergeTargets :: [(Int, [Int], k)] -> [(Int, Int, Int, k)]
+mergeTargets :: [(Int, [Int], k)] -> [(Int, [Int], Int, k)]
 mergeTargets ts =
-    [ (s, last l, dpBits + stride * (length l - 1), a)
+    [ (s, l, dpBits + stride * (length l - 1), a)
     | (s, l, a) <- outer (sortOn (\(s, l, _) -> (s, l)) ts)
     ]
   where
@@ -404,14 +425,18 @@ mergeTargets ts =
     outer [] = []
     under s l (s', l', _) = s == s' && l `L.isPrefixOf` l'
 
+-- A node rebuilt: its slot, an address in it, its old path and the node.
+data Rebuilt = Rebuilt Int Word64 Word64 [Int] PNode
+
 -- Rebuilds from the table the node at depth dep that contains a.
 rebuildNode
     :: (PoptrieKey k, Ord a)
     => IPRTable k a
-    -> ([(Int, PNode)], M.Map a Word32, [a])
-    -> (Int, Int, k)
-    -> ([(Int, PNode)], M.Map a Word32, [a])
-rebuildNode rt (acc, ids, nv) (n, dep, a) = ((n, build dep def deep) : acc, ids1, nv1)
+    -> ([Rebuilt], M.Map a Word32, [a])
+    -> (Int, [Int], Int, k)
+    -> ([Rebuilt], M.Map a Word32, [a])
+rebuildNode rt (acc, ids, nv) (s, l, dep, a) =
+    (Rebuilt s (keyHi a) (keyLo a) l (build dep def deep) : acc, ids1, nv1)
   where
     r = makeAddrRange a dep
     cover = RT.lookup r rt
@@ -454,20 +479,22 @@ intern (ids, nv) v
     | M.member v ids = (ids, nv)
     | otherwise = (M.insert v (fromIntegral (M.size ids + 1)) ids, v : nv)
 
--- Copies the arrays, rewrites the slots and appends the new subtrees; the
--- subtrees replaced become garbage.
+-- Copies the direct table, rewrites the slots and appends the new nodes:
+-- the subtrees replaced become garbage.  The nodes and leaves are appended
+-- in place if this is the newest t'Poptrie' on them and they have room.
 append
-    :: Poptrie k a
+    :: Limits
+    -> Poptrie k a
     -> M.Map Int Slot
-    -> [(Int, PNode)]
+    -> [Rebuilt]
     -> Int
     -> Int
     -> M.Map a Word32
     -> [a]
     -> ST s (Poptrie k a)
-append pt slots inPlace addN addL ids' newVals = do
-    let oldN = numElements (ptNodes pt) `div` 3
-        oldL = numElements (ptLeaves pt)
+append lim pt slots rebuilt newN addL ids' newVals = do
+    let oldN = ptNodeCount pt
+        oldL = ptLeafCount pt
         dir = ptDir pt
         garbage =
             [ subtreeSize (ptNodes pt) (fromIntegral d)
@@ -475,23 +502,56 @@ append pt slots inPlace addN addL ids' newVals = do
             , let d = unsafeAt dir s
             , d .&. leafFlag == 0
             ]
-                ++ [ (gn - 1, gl)
-                   | (n, _) <- inPlace
-                   , let (gn, gl) = subtreeSize (ptNodes pt) n
-                   ]
-    dirA <- grow 4 dir (numElements dir)
-    nodesA <- grow 8 (ptNodes pt) (3 * (oldN + addN))
-    leavesA <- grow 4 (ptLeaves pt) (oldL + addL)
+                ++ [subtreeSize (ptNodes pt) (last l) | Rebuilt _ _ _ l _ <- rebuilt]
+    owned <- claim pt (needN oldN) (oldL + addL)
+    (nodesA, leavesA, tip) <-
+        if owned
+            then
+                (,,)
+                    <$> unsafeThawSTUArray (ptNodes pt)
+                    <*> unsafeThawSTUArray (ptLeaves pt)
+                    <*> pure (ptTip pt)
+            else
+                (,,)
+                    <$> grow 8 (ptNodes pt) (3 * oldN) (3 * room (limitNodes lim) (needN oldN))
+                    <*> grow 4 (ptLeaves pt) oldL (room (limitLeaves lim) (oldL + addL))
+                    <*> unsafeIOToST (newIORef (needN oldN, oldL + addL))
+    dirA <- grow 4 dir (numElements dir) (numElements dir)
     nextN <- newSTRef oldN
     nextL <- newSTRef oldL
+    let alloc k = do
+            r <- readSTRef nextN
+            writeSTRef nextN (r + k)
+            return r
     forM_ (M.toList slots) $ \(s, c) -> case c of
         SLeaf v -> unsafeWrite dirA s (leafFlag .|. v)
         SNode t -> do
-            r <- readSTRef nextN
-            writeSTRef nextN (r + 1)
+            r <- alloc 1
             unsafeWrite dirA s (fromIntegral r)
             place nodesA leavesA nextN nextL r t
-    forM_ inPlace $ \(n, t) -> place nodesA leavesA nextN nextL n t
+    -- Copies the path to a rebuilt node, since the old one stays in use.
+    forM_ rebuilt $ \(Rebuilt s hi lo l t) -> do
+        let copyPath n dep k dest
+                | k == 0 = place nodesA leavesA nextN nextL dest t
+                | otherwise = do
+                    vec <- unsafeRead nodesA (3 * n)
+                    lv <- unsafeRead nodesA (3 * n + 1)
+                    bs <- unsafeRead nodesA (3 * n + 2)
+                    let ob1 = fromIntegral (bs `unsafeShiftR` 32)
+                        nk = popCount vec
+                        i = popCount (vec .&. (bit (chunk hi lo dep) - 1))
+                    nb <- alloc nk
+                    forM_ [0 .. 3 * nk - 1] $ \j ->
+                        unsafeRead nodesA (3 * ob1 + j) >>= unsafeWrite nodesA (3 * nb + j)
+                    copyPath (ob1 + i) (dep + stride) (k - 1 :: Int) (nb + i)
+                    writeNode nodesA dest vec lv (fromIntegral (bs .&. 0xffffffff)) nb
+        top <- unsafeRead dirA s
+        r <- alloc 1
+        unsafeWrite dirA s (fromIntegral r)
+        copyPath (fromIntegral top) dpBits (length l - 1) r
+    n <- readSTRef nextN
+    when (n /= needN oldN) $
+        error "Data.IP.RouteTable.Poptrie.append: node counts disagree"
     dir' <- unsafeFreeze dirA
     nodes' <- unsafeFreeze nodesA
     leaves' <- unsafeFreeze leavesA
@@ -505,11 +565,32 @@ append pt slots inPlace addN addL ids' newVals = do
             { ptDir = dir'
             , ptNodes = nodes'
             , ptLeaves = leaves'
+            , ptNodeCount = n
+            , ptLeafCount = oldL + addL
+            , ptTip = tip
             , ptValues = vals
             , ptIds = ids'
-            , ptLiveNodes = ptLiveNodes pt - sum (map fst garbage) + addN
+            , ptLiveNodes = ptLiveNodes pt - sum (map fst garbage) + newN
             , ptLiveLeaves = ptLiveLeaves pt - sum (map snd garbage) + addL
             }
+  where
+    copied = sum [sum (map children (init l)) | Rebuilt _ _ _ l _ <- rebuilt]
+    children n = popCount (unsafeAt (ptNodes pt) (3 * n))
+    needN oldN = oldN + newN + copied
+
+-- Takes the room after the counts if no newer t'Poptrie' has.
+claim :: Poptrie k a -> Int -> Int -> ST s Bool
+claim pt n l = unsafeIOToST $ atomicModifyIORef' (ptTip pt) $ \cur ->
+    if cur == (ptNodeCount pt, ptLeafCount pt) && n <= capN && l <= capL
+        then ((n, l), True)
+        else (cur, False)
+  where
+    capN = numElements (ptNodes pt) `div` 3
+    capL = numElements (ptLeaves pt)
+
+-- Room for n with half as much again, within the limit.
+room :: Integer -> Int -> Int
+room lim n = fromInteger (max (toInteger n) (min lim (toInteger n * 3 `div` 2 + 64)))
 
 -- Nodes and leaves of the subtree at node n.
 subtreeSize :: UArray Int Word64 -> Int -> (Int, Int)
@@ -533,8 +614,8 @@ compactIfNeeded pt
     | M.size (ptIds pt) > max 1024 (2 * ptBaseValues pt) = compact pt
     | otherwise = pt
   where
-    totalN = numElements (ptNodes pt) `div` 3
-    totalL = numElements (ptLeaves pt)
+    totalN = ptNodeCount pt
+    totalL = ptLeafCount pt
 
 -- | Copies the live nodes and leaves into new arrays and drops the values
 --   no longer used.
@@ -546,7 +627,7 @@ compact pt = runST $ do
         ndir = numElements dir
         tops = [s | s <- [0 .. ndir - 1], unsafeAt dir s .&. leafFlag == 0]
         nvals = M.size (ptIds pt)
-    dirA <- grow 4 dir ndir
+    dirA <- grow 4 dir ndir ndir
     nodesA <- newU 8 (3 * ptLiveNodes pt)
     leavesA <- newU 4 (ptLiveLeaves pt)
     nextN <- newSTRef (length tops)
@@ -599,11 +680,15 @@ compact pt = runST $ do
     dir' <- unsafeFreeze dirA
     nodes' <- unsafeFreeze nodesA
     leaves' <- unsafeFreeze leavesA
+    tip <- unsafeIOToST (newIORef (n, l))
     return
         Poptrie
             { ptDir = dir'
             , ptNodes = nodes'
             , ptLeaves = leaves'
+            , ptNodeCount = n
+            , ptLeafCount = l
+            , ptTip = tip
             , ptValues = listArray (0, nv - 1) vs
             , ptIds = M.fromList (zip vs [1 ..])
             , ptLiveNodes = n
@@ -695,9 +780,9 @@ showPoptrie :: forall k a. (PoptrieKey k, Show k, Show a) => Poptrie k a -> Stri
 showPoptrie pt = unlines (header : map fmt body)
   where
     header =
-        "nodes " ++ show (numElements nodes `div` 3)
+        "nodes " ++ show (ptNodeCount pt)
             ++ " (live " ++ show (ptLiveNodes pt)
-            ++ "), leaves " ++ show (numElements leaves)
+            ++ "), leaves " ++ show (ptLeafCount pt)
             ++ " (live " ++ show (ptLiveLeaves pt)
             ++ "), values " ++ show (M.size (ptIds pt))
     dir = ptDir pt
@@ -768,9 +853,10 @@ newU :: Int -> Int -> ST s (STUArray s Int e)
 newU (I# sz) n@(I# n#) = ST $ \s0 -> case newByteArray# (sz *# n#) s0 of
     (# s1, mba #) -> (# s1, STUArray 0 (n - 1) n mba #)
 
--- A new array of n elements of sz bytes, starting with a copy of a.
-grow :: Int -> UArray Int e -> Int -> ST s (STUArray s Int e)
-grow sz@(I# sz#) (UArray _ _ (I# m) ba) n = do
+-- A new array of n elements of sz bytes, starting with a copy of the
+-- first m of a.
+grow :: Int -> UArray Int e -> Int -> Int -> ST s (STUArray s Int e)
+grow sz@(I# sz#) (UArray _ _ _ ba) (I# m) n = do
     STUArray l u k mba <- newU sz n
     ST $ \s0 -> case copyByteArray# ba 0# mba 0# (sz# *# m) s0 of
         s1 -> (# s1, STUArray l u k mba #)
