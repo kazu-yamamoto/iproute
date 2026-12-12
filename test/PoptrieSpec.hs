@@ -259,6 +259,12 @@ spec = do
             header (upd defaultLimits) `shouldNotBe` header fresh
             header (upd lim) `shouldBe` header fresh
             PT.lookup "10.1.2.200" (upd lim) `shouldBe` Just 4
+    describe "showPoptrie" $ do
+        it "shows the deepest IPv6 nodes" $ do
+            let pt = build (PT.fromList [("2001:db8::/32", 'a'), ("2001:db8::1/128", 'b')]) :: Poptrie IPv6 Char
+                ls = map words (lines (showPoptrie pt))
+            ls `shouldContain` [["2001:db8::1", "-", "2001:db8::1", "'b'"]]
+            ls `shouldContain` [["2001:db8::2", "-", "2001:db8::3", "'a'"]]
     describe "compact" $ do
         it "drops unused values and keeps lookups" $ do
             let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral i :: Int) | i <- [0 .. 99]]

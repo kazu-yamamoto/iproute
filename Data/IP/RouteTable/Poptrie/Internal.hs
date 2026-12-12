@@ -712,12 +712,16 @@ showPoptrie pt = unlines (header : map fmt body)
     val :: Word32 -> String
     val 0 = "-"
     val i = show (unsafeAt (ptValues pt) (fromIntegral i - 1))
+    -- Keys are wider than 128 bits, since the deepest IPv6 nodes go beyond.
+    wide = 128 + stride
     addrOf :: Integer -> String
-    addrOf x = show (fromKey (fromInteger (x `shiftR` 64)) (fromInteger x) :: k)
+    addrOf x = show (fromKey (fromInteger (y `shiftR` 64)) (fromInteger y) :: k)
+      where
+        y = x `shiftR` stride
     -- The first and the last address of a block of len bits at key.
     rangeLine ind a b len v =
-        (replicate ind ' ' ++ addrOf a ++ " - " ++ addrOf (b .|. (bit (128 - len) - 1)), Just (val v))
-    slotKey t = toInteger t `shiftL` (128 - dpBits)
+        (replicate ind ' ' ++ addrOf a ++ " - " ++ addrOf (b .|. (bit (wide - len) - 1)), Just (val v))
+    slotKey t = toInteger t `shiftL` (wide - dpBits)
     top t
         | t >= nslots = []
         | d .&. leafFlag == 0 = node 0 (slotKey t) dpBits (fromIntegral d) ++ top (t + 1)
@@ -741,7 +745,7 @@ showPoptrie pt = unlines (header : map fmt body)
                 ++ " #" ++ show n
                 ++ " (children " ++ show (popCount vec)
                 ++ ", leaves " ++ show (popCount lv) ++ ")"
-        sub c = key .|. (toInteger (c :: Int) `shiftL` (128 - dep - stride))
+        sub c = key .|. (toInteger (c :: Int) `shiftL` (wide - dep - stride))
         leafAt c = unsafeAt leaves (b0 + popCount (lv .&. (bit (c + 1) - 1)) - 1)
         go c
             | c >= 64 = []
