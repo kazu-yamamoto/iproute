@@ -7,9 +7,10 @@
 -- much faster and the table is much smaller, and it puts little load on
 -- the garbage collector since it is made of a few unboxed arrays.
 --
--- The current implementation is DXR (Zec, Rizzo and Mikuc, 2012): the
--- top 16 bits of an address index a direct table, and below an entry the
--- address ranges of the routes are found by binary search, with
+-- The current implementation is
+-- <https://doi.org/10.1145/2378956.2378961 DXR> (Zec, Rizzo and Mikuc,
+-- 2012): the top 16 bits of an address index a direct table, and below an
+-- entry the address ranges of the routes are found by binary search, with
 -- second-level tables of 8 bits for dense chunks.  The implementation may
 -- change; the API stays.
 --
