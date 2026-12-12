@@ -14,3 +14,40 @@ It provides two kinds of routing tables for longest-prefix match:
   for fast lookups. It is currently based on
   [DXR](https://doi.org/10.1145/2378956.2378961), and can be updated
   incrementally along with its RIB.
+
+## Performance
+
+Measured on an Apple M4 with GHC 9.12.4, using the CAIDA RouteViews
+prefix-to-AS data of 2026-12-08 as routes.
+
+IPv4 (1,176,547 routes):
+
+| | Radish (RIB) | DXR (FIB) | Poptrie |
+|---|---|---|---|
+| Memory | 33.6 MB | 2.28 MB | 4.86 MB |
+| Build | – | 0.41 s | 0.39 s |
+| Lookup (random addresses) | 276 ns | 14.2 ns | 12.0 ns |
+| Lookup (addresses in routes) | 852 ns | 17.4 ns | 10.1 ns |
+| Update (median) | 0.001 ms | 0.028 ms | 0.027 ms |
+| Update (max) | 0.016 ms | 0.71 ms | – |
+
+IPv6 (274,083 routes):
+
+| | Radish (RIB) | DXR (FIB) | Poptrie |
+|---|---|---|---|
+| Memory | 14.5 MB | 1.40 MB | 4.39 MB |
+| Build | – | 0.11 s | 0.13 s |
+| Lookup (random addresses) | 29.6 ns | 3.6 ns | 3.1 ns |
+| Lookup (addresses in routes) | 538 ns | 23.1 ns | 25.7 ns |
+| Update (median) | 0.001 ms | 0.036 ms | 0.025 ms |
+| Update (max) | 0.008 ms | 2.8 ms | – |
+
+- Lookups are per address: the minimum of 5 runs over 2 million
+  addresses (3 runs over 200,000 for Radish, including the conversion
+  of an address to a range).
+- Memory of Radish is the heap in use; for the others it is the size of
+  their arrays.
+- An update deletes a route and inserts it again; that of DXR includes
+  the update of its RIB.
+- Poptrie is shown for reference only: it is patented and is not
+  included in this library.
