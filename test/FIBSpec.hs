@@ -1,0 +1,265 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module FIBSpec where
+
+import Control.Monad
+import Data.Bits
+import Data.Foldable (toList)
+import Data.IP
+import qualified Data.IP.RouteTable as RT
+import Data.IP.FIB (FIB)
+import qualified Data.IP.FIB as FIB
+import Data.IP.FIB.Internal (
+    compact,
+    dxDir,
+    Used (..),
+    dxUsed,
+    dxValues,
+    fromIPRTableWith,
+ )
+import Data.Array.Unboxed ((!))
+import Data.Word
+import Test.Hspec
+import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.QuickCheck hiding ((.&.))
+import qualified Test.QuickCheck as Q
+
+----------------------------------------------------------------
+-- Generators: routes are clustered around a few bases so that they nest
+-- and chunks get dense.
+
+genBits :: Int -> [Integer] -> Gen Integer
+genBits width bases = do
+    b <- elements bases
+    r <- chooseInteger (0, bit width - 1)
+    -- Keep a random number of the top bits of the base.
+    k <- choose (0, width)
+    let keep = complement (bit (width - k) - 1) .&. (bit width - 1)
+    return ((b .&. keep) .|. (r .&. complement keep))
+
+genTable :: RT.Routable a => Int -> (Integer -> a) -> Gen [(AddrRange a, Int)]
+genTable width toAddr = do
+    bases <- vectorOf 3 (chooseInteger (0, bit width - 1))
+    n <- choose (0, 300)
+    nv <- elements [1, 3, 1000]
+    replicateM n $ do
+        a <- genBits width bases
+        l <- frequency [(1, choose (0, width)), (3, choose (width `div` 4, width))]
+        v <- choose (1, nv)
+        return (makeAddrRange (toAddr a) l, v)
+
+-- Thresholds for second-level tables: everywhere, the default, never.
+genThreshold :: Gen Int
+genThreshold = elements [2, 128, maxBound]
+
+-- Addresses to look up: route edges, their neighbours and random ones.
+probes
+    :: Int -> (Integer -> a) -> (a -> Integer) -> [(AddrRange a, Int)] -> Gen [a]
+probes width toAddr fromAddr rs = do
+    rnd <- vectorOf 200 (chooseInteger (0, bit width - 1))
+    return (map toAddr (filter (inWidth width) (concatMap (edges width fromAddr . fst) rs ++ rnd)))
+
+edges :: Int -> (a -> Integer) -> AddrRange a -> [Integer]
+edges width fromAddr r = [lo, hi, lo - 1, hi + 1]
+  where
+    lo = fromAddr (addr r)
+    hi = lo .|. (bit (width - mlen r) - 1)
+
+inWidth :: Int -> Integer -> Bool
+inWidth width x = x >= 0 && x < bit width
+
+v4 :: Integer -> IPv4
+v4 = toIPv4w . fromIntegral
+
+fromV4 :: IPv4 -> Integer
+fromV4 = fromIntegral . fromIPv4w
+
+v6 :: Integer -> IPv6
+v6 x = toIPv6w (w 96, w 64, w 32, w 0)
+  where
+    w :: Int -> Word32
+    w s = fromIntegral (x `shiftR` s)
+
+fromV6 :: IPv6 -> Integer
+fromV6 a =
+    let (w1, w2, w3, w4) = fromIPv6w a
+     in foldl (\acc w -> acc `shiftL` 32 .|. fromIntegral w) 0 [w1, w2, w3, w4]
+
+agrees :: (FIB.FIBKey k, Show k) => Int -> RT.IPRTable k Int -> FIB k Int -> [k] -> Property
+agrees width rt d qs =
+    conjoin
+        [ counterexample (show q) (FIB.lookup q d === RT.lookup (makeAddrRange q width) rt)
+        | q <- qs
+        ]
+
+-- A change to a table.
+data Op k = Ins (AddrRange k) Int | Del (AddrRange k)
+    deriving (Show)
+
+opKey :: Op k -> AddrRange k
+opKey (Ins k _) = k
+opKey (Del k) = k
+
+applyOp :: RT.Routable k => RT.IPRTable k Int -> Op k -> RT.IPRTable k Int
+applyOp t (Ins k v) = RT.insert k v t
+applyOp t (Del k) = RT.delete k t
+
+-- Changes near the routes of the table, with values old and new.
+genOps :: RT.Routable a => Int -> (Integer -> a) -> [(AddrRange a, Int)] -> Gen [Op a]
+genOps width toAddr rs = do
+    fresh <- genTable width toAddr
+    let pool = map fst (rs ++ fresh)
+    replicateM 40 $
+        if null pool
+            then return (Del (makeAddrRange (toAddr 0) 0))
+            else do
+                k <- elements pool
+                v <- choose (1, 2000)
+                elements [Ins k v, Del k]
+
+-- Updating with the changes one by one agrees with the table at each
+-- step, and with a fresh build (and its compaction) at the end.
+updatesAgree
+    :: (FIB.FIBKey k, Show k)
+    => Int
+    -> (Integer -> k)
+    -> (k -> Integer)
+    -> Int
+    -> [(AddrRange k, Int)]
+    -> [Op k]
+    -> Property
+updatesAgree width toAddr fromAddr th rs ops = go rt0 (fromIPRTableWith th rt0) ops
+  where
+    rt0 = RT.fromList rs
+    near k = map toAddr (filter (inWidth width) (edges width fromAddr k))
+    go rt d [] =
+        let fresh = fromIPRTableWith th rt
+            packed = compact d
+            qs =
+                map toAddr (filter (inWidth width) (concatMap (edges width fromAddr . fst) (RT.toList rt ++ rs)))
+                    ++ map (toAddr . (* 7919)) [0 .. 200]
+         in conjoin
+                [ counterexample (show q) (FIB.lookup q d === FIB.lookup q fresh Q..&&. FIB.lookup q packed === FIB.lookup q fresh)
+                | q <- qs
+                ]
+    go rt d (o : os) =
+        let rt' = applyOp rt o
+            d' = FIB.update rt' [opKey o] d
+         in counterexample (show o) (agrees width rt' d' (near (opKey o))) Q..&&. go rt' d' os
+
+----------------------------------------------------------------
+
+spec :: Spec
+spec = do
+    describe "lookup" $ modifyMaxSuccess (const 300) $ do
+        prop "agrees with IPRTable for IPv4" $
+            forAll genThreshold $ \th ->
+                forAll (genTable 32 v4) $ \rs ->
+                    let rt = RT.fromList rs
+                     in forAll (probes 32 v4 fromV4 rs) $ agrees 32 rt (fromIPRTableWith th rt)
+        prop "agrees with IPRTable for IPv6" $
+            forAll genThreshold $ \th ->
+                forAll (genTable 128 v6) $ \rs ->
+                    let rt = RT.fromList rs
+                     in forAll (probes 128 v6 fromV6 rs) $ agrees 128 rt (fromIPRTableWith th rt)
+    describe "lookup (examples)" $ do
+        it "finds nothing in an empty table" $ do
+            FIB.lookup ("192.0.2.1" :: IPv4) (FIB.fromList [] :: FIB IPv4 Int) `shouldBe` Nothing
+            FIB.lookup ("2001:db8::1" :: IPv6) (FIB.fromList [] :: FIB IPv6 Int) `shouldBe` Nothing
+        it "uses the default route" $ do
+            let d = FIB.fromList [("0.0.0.0/0", 1), ("10.0.0.0/8", 2)] :: FIB IPv4 Int
+            FIB.lookup "10.1.1.1" d `shouldBe` Just 2
+            FIB.lookup "192.0.2.1" d `shouldBe` Just 1
+        it "matches host routes" $ do
+            let d4 = FIB.fromList [("10.0.0.0/8", 1), ("10.1.2.3/32", 2)] :: FIB IPv4 Int
+            FIB.lookup "10.1.2.3" d4 `shouldBe` Just 2
+            FIB.lookup "10.1.2.4" d4 `shouldBe` Just 1
+            let d6 = FIB.fromList [("2001:db8::/32", 1), ("2001:db8::1/128", 2)] :: FIB IPv6 Int
+            FIB.lookup "2001:db8::1" d6 `shouldBe` Just 2
+            FIB.lookup "2001:db8::2" d6 `shouldBe` Just 1
+        it "searches bits beyond 64 under second-level tables" $ do
+            let rt =
+                    RT.fromList
+                        [ ("2001:db8::/32", 1)
+                        , ("2001:db8:0:1:8000::/65", 2)
+                        , ("2001:db8:0:1::/80", 3)
+                        , ("2001:db8:0:1:ffff:ffff::/96", 4)
+                        ]
+                        :: RT.IPRTable IPv6 Int
+                d = fromIPRTableWith 2 rt
+                qs = ["2001:db8:0:1::1", "2001:db8:0:1:1::", "2001:db8:0:1:8000::1", "2001:db8:0:1:ffff:ffff::5", "2001:db8:0:2::"]
+            map (`FIB.lookup` d) qs `shouldBe` map (\q -> RT.lookup (makeAddrRange q 128) rt) qs
+            map (`FIB.lookup` d) qs `shouldBe` [Just 3, Just 1, Just 2, Just 4, Just 1]
+        it "holds more ranges in a chunk than an entry" $ do
+            let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral (i `mod` 3) :: Int) | i <- [0, 2 .. 254]]
+                rt = RT.fromList (("10.0.0.0/16", 7) : rs)
+                d = fromIPRTableWith maxBound rt
+                qs = [v4 (0x0a000000 + i * 128) | i <- [0 .. 511]]
+            map (`FIB.lookup` d) qs `shouldBe` map (\q -> RT.lookup (makeAddrRange q 32) rt) qs
+        it "holds more distinct values than 16 bits" $ do
+            let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral i) | i <- [0 .. 70000]]
+                d = FIB.fromList rs :: FIB IPv4 Int
+            FIB.lookup (v4 (0x0a000000 + 69999 * 256 + 7)) d `shouldBe` Just 69999
+    describe "update" $ modifyMaxSuccess (const 100) $ do
+        prop "stays consistent through inserts and deletes (IPv4)" $
+            forAll genThreshold $ \th ->
+                forAll (genTable 32 v4) $ \rs ->
+                    forAll (genOps 32 v4 rs) $ updatesAgree 32 v4 fromV4 th rs
+        prop "stays consistent through inserts and deletes (IPv6)" $
+            forAll genThreshold $ \th ->
+                forAll (genTable 128 v6) $ \rs ->
+                    forAll (genOps 128 v6 rs) $ updatesAgree 128 v6 fromV6 th rs
+        prop "applies a batch of changes at once" $
+            forAll genThreshold $ \th ->
+                forAll (genTable 32 v4) $ \rs ->
+                    forAll (genOps 32 v4 rs) $ \ops ->
+                        let rt0 = RT.fromList rs
+                            rt1 = foldl applyOp rt0 ops
+                            d = FIB.update rt1 (map opKey ops) (fromIPRTableWith th rt0)
+                            qs = [v4 (x * 104729) | x <- [0 .. 2000]] ++ map (addr . opKey) ops
+                         in agrees 32 rt1 d qs
+        prop "keeps older versions intact when they are updated again" $
+            forAll (genTable 32 v4) $ \rs ->
+                forAll (genOps 32 v4 rs) $ \ops ->
+                    let step (rt, d) o = let rt' = applyOp rt o in (rt', FIB.update rt' [opKey o] d)
+                        rt0 = RT.fromList rs
+                        chain = scanl step (rt0, FIB.fromIPRTable rt0) ops
+                        -- Each branch starts from a version that is no longer the newest.
+                        branches = zipWith step chain (reverse ops)
+                        qs = [v4 (x * 104729) | x <- [0 .. 300]] ++ map (addr . opKey) ops
+                     in foldr (seq . snd) () chain `seq`
+                            foldr (seq . snd) () branches `seq`
+                                conjoin [agrees 32 rt d qs | (rt, d) <- chain ++ branches]
+        it "copies second-level tables on the way" $ do
+            let rt0 = RT.fromList [("2001:db8::/32", 1), ("2001:db8:1::/48", 2)] :: RT.IPRTable IPv6 Int
+                rt1 = RT.insert "2001:db8:1:2::/64" 3 rt0
+                d0 = fromIPRTableWith 2 rt0
+                d1 = FIB.update rt1 ["2001:db8:1:2::/64"] d0
+                qs = ["2001:db8::1", "2001:db8:1::1", "2001:db8:1:2::1", "2001:db8:1:3::1"]
+            map (`FIB.lookup` d0) qs `shouldBe` [Just 1, Just 2, Just 2, Just 2]
+            map (`FIB.lookup` d1) qs `shouldBe` [Just 1, Just 2, Just 3, Just 2]
+            -- The old version keeps its own table.
+            dxDir d0 ! 0x2001 `shouldNotBe` dxDir d1 ! 0x2001
+            uL2 (dxUsed d0) `shouldSatisfy` (> 0)
+    describe "compact" $ do
+        it "drops unused values and keeps lookups" $ do
+            let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral i :: Int) | i <- [0 .. 99]]
+                rt0 = RT.fromList rs
+                rt1 = RT.fromList [(k, v + 1000) | (k, v) <- rs]
+                d1 = FIB.update rt1 (map fst rs) (FIB.fromIPRTable rt0)
+                d2 = compact d1
+                qs = [v4 (0x0a000000 + i * 256 + 1) | i <- [0 .. 99]]
+            length (toList (dxValues d1)) `shouldBe` 200
+            length (toList (dxValues d2)) `shouldBe` 100
+            map (`FIB.lookup` d2) qs `shouldBe` map Just [1000 .. 1099]
+    describe "Table" $ modifyMaxSuccess (const 100) $ do
+        prop "applyChanges agrees with the changes one by one" $
+            forAll (genTable 32 v4) $ \rs ->
+                forAll (genOps 32 v4 rs) $ \ops ->
+                    let t0 = FIB.fromRIB (RT.fromList rs)
+                        cs = [case o of Ins k v -> FIB.Insert k v; Del k -> FIB.Delete k | o <- ops]
+                        t1 = FIB.applyChanges cs t0
+                        t2 = foldl (\t o -> case o of Ins k v -> FIB.insert k v t; Del k -> FIB.delete k t) t0 ops
+                        qs = [v4 (x * 104729) | x <- [0 .. 2000]] ++ map (addr . opKey) ops
+                     in RT.toList (FIB.rib t1) === RT.toList (FIB.rib t2)
+                            Q..&&. map (`FIB.lookup` FIB.fib t1) qs === map (`FIB.lookup` FIB.fib t2) qs
