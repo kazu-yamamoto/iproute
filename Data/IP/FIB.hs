@@ -1,0 +1,118 @@
+-- |
+-- A forwarding table (FIB): a read-only routing table for fast
+-- longest-prefix match, built from a t'RIB' ("Data.IP.RIB").
+--
+-- Use a t'RIB' as the routing table, which is updated, and a t'FIB' built
+-- from it for lookups.  Compared with the t'RIB', lookups are
+-- much faster and the table is much smaller, and it puts little load on
+-- the garbage collector since it is made of a few unboxed arrays.
+--
+-- The current implementation is DXR (Zec, Rizzo and Mikuc, 2012): the
+-- top 16 bits of an address index a direct table, and below an entry the
+-- address ranges of the routes are found by binary search, with
+-- second-level tables of 8 bits for dense chunks.  The implementation may
+-- change; the API stays.
+--
+-- >>> :set -XOverloadedStrings
+-- >>> let f = fromList [("10.0.0.0/8", 'a'), ("10.1.0.0/16", 'b')] :: FIB IPv4 Char
+-- >>> lookup "10.1.2.3" f
+-- Just 'b'
+-- >>> lookup "10.2.3.4" f
+-- Just 'a'
+-- >>> lookup "192.0.2.1" f
+-- Nothing
+--
+-- Equal values are shared in the table, so the fewer distinct values there
+-- are (say, next hops), the smaller it gets.
+--
+-- When routes change, a t'Table' keeps the RIB and the FIB together and
+-- rebuilds only the part of the FIB that the change affects:
+--
+-- >>> let t0 = fromRIB (RT.fromList [("10.0.0.0/8", 'a')]) :: Table IPv4 Char
+-- >>> let t1 = insert "10.1.0.0/16" 'b' t0
+-- >>> lookup "10.1.2.3" (fib t1)
+-- Just 'b'
+-- >>> lookup "10.1.2.3" (fib (delete "10.1.0.0/16" t1))
+-- Just 'a'
+-- >>> let t2 = applyChanges [Insert "10.1.0.0/16" 'b', Insert "10.2.0.0/16" 'c', Delete "10.0.0.0/8"] t0
+-- >>> map (`lookup` fib t2) ["10.1.2.3", "10.2.3.4", "10.3.4.5"]
+-- [Just 'b',Just 'c',Nothing]
+--
+-- Older versions stay valid.  Updating the newest one is cheaper, since it
+-- appends to the arrays it shares with them, while an older one copies them.
+module Data.IP.FIB (
+    -- * FIB
+    FIB,
+    FIBKey,
+    fromIPRTable,
+    fromList,
+    lookup,
+
+    -- * RIB and FIB
+    Table,
+    fromRIB,
+    rib,
+    fib,
+    insert,
+    delete,
+    Change (..),
+    applyChanges,
+
+    -- * Updating a FIB directly
+    update,
+) where
+
+import qualified Data.List as L
+import Prelude hiding (lookup)
+
+import Data.IP.Range
+import Data.IP.FIB.Internal
+import Data.IP.RIB (RIB)
+import qualified Data.IP.RouteTable.Internal as RT
+
+-- $setup
+-- >>> import Data.IP
+-- >>> import qualified Data.IP.RouteTable as RT
+-- >>> import Prelude hiding (lookup)
+
+-- | A t'RIB' together with a t'FIB' built from it, updated together.
+data Table k a = Table
+    { rib :: RIB k a
+    -- ^ The routes.
+    , fib :: FIB k a
+    -- ^ The table for lookups.
+    }
+
+-- | Building a t'Table' from a t'RIB'.
+fromRIB :: (FIBKey k, Ord a) => RIB k a -> Table k a
+fromRIB r = Table r (fromIPRTable r)
+
+-- | Inserting a route, updating only the part of the t'FIB' it affects.
+insert :: (FIBKey k, Ord a) => AddrRange k -> a -> Table k a -> Table k a
+insert k v (Table r f) = Table r' (update r' [k] f)
+  where
+    r' = RT.insert k v r
+
+-- | Deleting a route, updating only the part of the t'FIB' it affects.
+delete :: (FIBKey k, Ord a) => AddrRange k -> Table k a -> Table k a
+delete k (Table r f) = Table r' (update r' [k] f)
+  where
+    r' = RT.delete k r
+
+-- | A change to a t'Table'.
+data Change k a
+    = -- | Inserting a route, replacing the value of the same prefix.
+      Insert (AddrRange k) a
+    | -- | Deleting a route.
+      Delete (AddrRange k)
+    deriving (Eq, Show)
+
+-- | Applying changes in order, updating the t'FIB' once.
+applyChanges :: (FIBKey k, Ord a) => [Change k a] -> Table k a -> Table k a
+applyChanges cs (Table r f) = Table r' (update r' (map key cs) f)
+  where
+    r' = L.foldl' apply r cs
+    apply t (Insert k v) = RT.insert k v t
+    apply t (Delete k) = RT.delete k t
+    key (Insert k _) = k
+    key (Delete k) = k
