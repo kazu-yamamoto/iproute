@@ -24,7 +24,7 @@ import Text.Read (readMaybe)
 ----------------------------------------------------------------
 
 -- |
---   A unified IP data for 'IPv4' and 'IPv6'.
+--   A unified IP data for t'IPv4' and t'IPv6'.
 --   To create this, use the data constructors. Or use 'read' @\"192.0.2.1\"@ :: 'IP', for example. Also, @\"192.0.2.1\"@ can be used as literal with OverloadedStrings.
 --
 -- >>> (read "192.0.2.1" :: IP) == IPv4 (read "192.0.2.1" :: IPv4)
@@ -82,7 +82,7 @@ type IPv6Addr = (Word32, Word32, Word32, Word32)
 
 -- |
 --   The abstract data type to express an IPv4 address.
---   To create this, use 'toIPv4'. Or use 'read' @\"192.0.2.1\"@ :: 'IPv4', for example. Also, @\"192.0.2.1\"@ can be used as literal with OverloadedStrings.
+--   To create this, use 'toIPv4'. Or use 'read' @\"192.0.2.1\"@ :: t'IPv4', for example. Also, @\"192.0.2.1\"@ can be used as literal with OverloadedStrings.
 --
 -- >>> read "192.0.2.1" :: IPv4
 -- 192.0.2.1
@@ -91,7 +91,7 @@ newtype IPv4 = IP4 IPv4Addr
 
 -- |
 --   The abstract data type to express an IPv6 address.
---   To create this, use 'toIPv6'. Or use 'read' @\"2001:DB8::1\"@ :: 'IPv6', for example. Also, @\"2001:DB8::1\"@ can be used as literal with OverloadedStrings.
+--   To create this, use 'toIPv6'. Or use 'read' @\"2001:DB8::1\"@ :: t'IPv6', for example. Also, @\"2001:DB8::1\"@ can be used as literal with OverloadedStrings.
 --
 -- >>> read "2001:db8:00:00:00:00:00:01" :: IPv6
 -- 2001:db8::1
@@ -110,7 +110,7 @@ newtype IPv4 = IP4 IPv4Addr
 data IPv6 = IP6W {-# UNPACK #-} !Word64 {-# UNPACK #-} !Word64
     deriving (Eq, Ord, Bounded, Data, Generic)
 
--- | Views an 'IPv6' as four 'Word32' values in host byte order.
+-- | Views an t'IPv6' as four 'Word32' values in host byte order.
 --   The address is stored unboxed as two 'Word64' values.
 pattern IP6 :: IPv6Addr -> IPv6
 pattern IP6 w <- (ip6ToTuple -> w)
@@ -311,7 +311,7 @@ showIPv6 ip@(IP6 (a1, a2, a3, a4))
 --
 
 -- |
---   The 'toIPv4' function returns the 'IPv4' address corresponding to the given
+--   The 'toIPv4' function returns the t'IPv4' address corresponding to the given
 --   list of 'Int' octets.  The function is strict in the four elements of the
 --   list.  An error is returned if the list has a different length.  The input
 --   elements are silently truncated to their 8 least-significant bits before they
@@ -331,7 +331,7 @@ toIPv4 _ = error "IPv4 field list length != 4"
 {-# INLINE toIPv4 #-}
 
 -- |
---   The 'toIPv4w' function constructs the 'IPv4' address corresponding to the
+--   The 'toIPv4w' function constructs the t'IPv4' address corresponding to the
 --   given 'Word32' value.  Unlike the 'fromHostAddress' function, it is strict in
 --   the input value, which here is in host byte order.
 --
@@ -344,7 +344,7 @@ toIPv4w w = IP4 w
 {-# INLINE toIPv4w #-}
 
 -- |
---   The 'toIPv6' function returns the 'IPv6' address corresponding to the given
+--   The 'toIPv6' function returns the t'IPv6' address corresponding to the given
 --   list of eight 16-bit 'Int's.  The function is strict in the eight elements of
 --   the list.  An error is returned if the list has a different length.  The
 --   input elements are in host byte order and are silently truncated to their 16
@@ -418,7 +418,7 @@ toIPv6b
 toIPv6b _ = error "toIPv6b field list length != 16"
 
 -- |
---   The 'toIPv6w' function constructs the 'IPv6' address corresponding to the
+--   The 'toIPv6w' function constructs the t'IPv6' address corresponding to the
 --   given four-tuple of host byte order 'Word32' values.  This function differs
 --   from the 'fromHostAddress6' function only in the fact that it is strict in
 --   the elements of the tuple.
@@ -438,7 +438,7 @@ toIPv6w w@(!_, !_, !_, !_) = IP6 w
 
 -- |
 --   The 'fromIPv4' function returns the list of four 'Int' octets corresponding
---   to the given 'IPv4' address.
+--   to the given t'IPv4' address.
 --
 -- >>> fromIPv4 (toIPv4 [192,0,2,1])
 -- [192,0,2,1]
@@ -451,7 +451,7 @@ fromIPv4 (IP4 w) = [split w 0o30, split w 0o20, split w 0o10, split w 0]
 
 -- |
 --   The 'fromIPv4w' function returns a single 'Word32' value corresponding to the
---   given 'IPv4' address.  Unlike the 'toHostAddress' function, the returned
+--   given t'IPv4' address.  Unlike the 'toHostAddress' function, the returned
 --   value is strictly evaluated, and is not converted to network byte order.
 --
 -- >>> fromIPv4w (toIPv4 [0xc0,0,2,1]) == 0xc0000201
@@ -499,7 +499,7 @@ fromIPv6b (IP6 (w1, w2, w3, w4)) =
 
 -- |
 --   The 'fromIPv6w' function returns a four-tuple of 'Word32' values in host byte
---   order corresponding to the given 'IPv6' address.  This is identical to the
+--   order corresponding to the given t'IPv6' address.  This is identical to the
 --   'toHostAddress6' function, except that the elements of four-tuple are
 --   first strictly evaluated.
 --
@@ -726,23 +726,23 @@ ip4Embedded =
 -- HostAddress and HostAddress6
 --
 
--- | The 'fromHostAddress' function converts 'HostAddress' to 'IPv4'.
+-- | The 'fromHostAddress' function converts 'HostAddress' to t'IPv4'.
 fromHostAddress :: HostAddress -> IPv4
 fromHostAddress addr4
     | targetByteOrder == LittleEndian = IP4 $ byteSwap32 addr4
     | otherwise = IP4 addr4
 
--- | The 'toHostAddress' function converts 'IPv4' to 'HostAddress'.
+-- | The 'toHostAddress' function converts t'IPv4' to 'HostAddress'.
 toHostAddress :: IPv4 -> HostAddress
 toHostAddress (IP4 addr4)
     | targetByteOrder == LittleEndian = byteSwap32 addr4
     | otherwise = addr4
 
--- | The 'fromHostAddress6' function converts 'HostAddress6' to 'IPv6'.
+-- | The 'fromHostAddress6' function converts 'HostAddress6' to t'IPv6'.
 fromHostAddress6 :: HostAddress6 -> IPv6
 fromHostAddress6 = IP6
 
--- | The 'toHostAddress6' function converts 'IPv6' to 'HostAddress6'.
+-- | The 'toHostAddress6' function converts t'IPv6' to 'HostAddress6'.
 toHostAddress6 :: IPv6 -> HostAddress6
 toHostAddress6 (IP6 addr6) = addr6
 
@@ -752,7 +752,7 @@ ipv4ToIPv6 (IP4 w) = IP6 (0, 0, 0xffff, w)
 
 -- |
 --   Convert an IPv4-mapped IPv6 address (@::ffff:a.b.c.d@) back to
---   'IPv4'.  Other IPv6 addresses give 'Nothing'.
+--   t'IPv4'.  Other IPv6 addresses give 'Nothing'.
 --
 -- >>> ipv6ToIPv4 (read "::ffff:192.0.2.1")
 -- Just 192.0.2.1
@@ -768,7 +768,7 @@ ipv6ToIPv4 _ = Nothing
 -- | Convert 'SockAddr' to 'IP'.
 --
 --   A socket listening on IPv6 reports an IPv4 peer as an IPv4-mapped
---   'IPv6' address.  Use 'ipv6ToIPv4' to look it up in an 'IPv4' table.
+--   t'IPv6' address.  Use 'ipv6ToIPv4' to look it up in an t'IPv4' table.
 --
 --   @since 1.7.4
 fromSockAddr :: SockAddr -> Maybe (IP, PortNumber)

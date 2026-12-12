@@ -30,13 +30,13 @@ ipBuilder (IPv6 addr) = ipv6Builder addr
 
 {-# INLINE ipv4Builder #-}
 
--- | 'P.BoundedPrim' bytestring 'B.Builder' for 'IPv4' addresses.
+-- | 'P.BoundedPrim' bytestring 'B.Builder' for t'IPv4' addresses.
 ipv4Builder :: IPv4 -> B.Builder
 ipv4Builder addr = P.primBounded ipv4Bounded $ fromIPv4w addr
 
 {-# INLINE ipv6Builder #-}
 
--- | 'P.BoundedPrim' bytestring 'B.Builder' for 'IPv6' addresses.
+-- | 'P.BoundedPrim' bytestring 'B.Builder' for t'IPv6' addresses.
 ipv6Builder :: IPv6 -> B.Builder
 ipv6Builder addr = P.primBounded ipv6Bounded $ fromIPv6w addr
 

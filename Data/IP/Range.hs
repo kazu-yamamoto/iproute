@@ -17,7 +17,7 @@ import Text.Appar.String
 ----------------------------------------------------------------
 
 -- |
---   A unified data for 'AddrRange' 'IPv4' and 'AddrRange' 'IPv6'.
+--   A unified data for t'AddrRange' t'IPv4' and t'AddrRange' t'IPv6'.
 --   To create this, use 'read' @\"192.0.2.0/24\"@ :: 'IPRange'.
 --   Also, @\"192.0.2.0/24\"@ can be used as literal with OverloadedStrings.
 --
@@ -59,7 +59,7 @@ mapRange (AddrRange a len) = AddrRange (ipv4ToIPv6 a) len'
 --   The Addr range consists of an address and a mask length.
 --   Use 'Data.IP.mask' to get the contiguous mask.
 --
---   To create this, use 'Data.IP.makeAddrRange' or 'read' @\"192.0.2.0/24\"@ :: 'AddrRange' 'IPv4'.
+--   To create this, use 'Data.IP.makeAddrRange' or 'read' @\"192.0.2.0/24\"@ :: t'AddrRange' t'IPv4'.
 --   Also, @\"192.0.2.0/24\"@ can be used as literal with OverloadedStrings.
 --
 -- >>> read "192.0.2.1/24" :: AddrRange IPv4
@@ -68,9 +68,9 @@ mapRange (AddrRange a len) = AddrRange (ipv4ToIPv6 a) len'
 -- 2001:db8::/48
 data AddrRange a = AddrRange
     { addr :: !a
-    -- ^ The 'addr' function returns an address from 'AddrRange'.
+    -- ^ The 'addr' function returns an address from t'AddrRange'.
     , mlen :: {-# UNPACK #-} !Int
-    -- ^ The 'mlen' function returns a mask length from 'AddrRange'.
+    -- ^ The 'mlen' function returns a mask length from t'AddrRange'.
     }
     deriving (Eq, Ord, Data, Generic)
 

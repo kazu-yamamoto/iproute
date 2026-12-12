@@ -46,7 +46,7 @@ import qualified Data.IP.RouteTable.Internal as RT
 
 ----------------------------------------------------------------
 
--- | Addresses that a t'FIB' can be keyed by: 'IPv4' and 'IPv6'.
+-- | Addresses that a t'FIB' can be keyed by: t'IPv4' and t'IPv6'.
 class Routable k => FIBKey k where
     -- The key as 128 bits, left-aligned.
     keyHi :: k -> Word64
@@ -69,7 +69,7 @@ instance FIBKey IPv6 where
     {-# INLINE keyHi #-}
     {-# INLINE keyLo #-}
 
--- | A routing table for fast lookups, keyed by @k@ ('IPv4' or 'IPv6').
+-- | A routing table for fast lookups, keyed by @k@, t'IPv4' or t'IPv6'.
 --
 -- An entry (of the direct table or a second-level table) is a 'Word32':
 --

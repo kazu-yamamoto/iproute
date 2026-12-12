@@ -51,8 +51,8 @@ instance Addr IPv6 where
 ----------------------------------------------------------------
 
 -- |
---   The >:> operator takes two 'AddrRange'. It returns 'True' if
---   the first 'AddrRange' contains the second 'AddrRange'. Otherwise,
+--   The >:> operator takes two t'AddrRange'. It returns 'True' if
+--   the first t'AddrRange' contains the second t'AddrRange'. Otherwise,
 --   it returns 'False'.
 --
 -- >>> makeAddrRange ("127.0.2.1" :: IPv4) 8 >:> makeAddrRange "127.0.2.1" 24
@@ -69,7 +69,7 @@ instance Addr IPv6 where
 a >:> b = mlen a <= mlen b && (addr b `masked` mask a) == addr a
 
 -- |
---   The 'mask' function returns a contiguous mask from 'AddrRange'.
+--   The 'mask' function returns a contiguous mask from t'AddrRange'.
 --   It is computed from 'mlen'.
 --
 -- >>> mask ("192.0.2.0/24" :: AddrRange IPv4)
@@ -81,7 +81,7 @@ mask = intToMask . mlen
 {-# INLINE mask #-}
 
 -- |
---   The 'isMatchedTo' function takes an 'Addr' address and an 'AddrRange',
+--   The 'isMatchedTo' function takes an 'Addr' address and an t'AddrRange',
 --   and returns 'True' if the range contains the address.
 --
 -- >>> ("127.0.2.0" :: IPv4) `isMatchedTo` makeAddrRange "127.0.2.1" 24
@@ -100,7 +100,7 @@ isMatchedTo a r = a `masked` mask r == addr r
 -- |
 --   The 'makeAddrRange' function takes an 'Addr' address and a mask
 --   length. It creates a bit mask from the mask length and masks
---   the 'Addr' address, then returns 'AddrRange' made of them.
+--   the 'Addr' address, then returns t'AddrRange' made of them.
 --   A mask length out of range is clamped to it: a negative length
 --   gives the whole address space.  Use 'addrRange' for a mask length
 --   that may be out of range, such as one taken from untrusted input.
@@ -150,7 +150,7 @@ ipv4RangeToIPv6 range =
     (ip, masklen) = addrRangePair range
 
 -- |
---   The 'addrRangePair' function takes an 'AddrRange' and
+--   The 'addrRangePair' function takes an t'AddrRange' and
 --   returns the network address and the mask length.
 --
 -- >>> addrRangePair ("127.0.0.0/8" :: AddrRange IPv4)

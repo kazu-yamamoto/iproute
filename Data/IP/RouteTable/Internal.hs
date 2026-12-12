@@ -1,7 +1,7 @@
 {-# LANGUAGE DeriveGeneric #-}
 
 -- |
---   Internals of "Data.IP.RouteTable", a Radish tree of 'AddrRange'
+--   Internals of "Data.IP.RouteTable", a Radish tree of t'AddrRange'
 --   for longest-prefix match on IPv4 and IPv6.
 module Data.IP.RouteTable.Internal where
 
@@ -110,7 +110,7 @@ instance Routable k => Monoid (IPRTable k a) where
 ----------------------------------------------------------------
 
 -- |
---   The 'insert' function inserts a value with a key of 'AddrRange' to 'IPRTable'
+--   The 'insert' function inserts a value with a key of t'AddrRange' to 'IPRTable'
 --   and returns a new 'IPRTable'.
 --
 -- >>> (insert ("127.0.0.1" :: AddrRange IPv4) () empty) == fromList [("127.0.0.1",())]
@@ -185,7 +185,7 @@ isLeft adr k = isZero (addr adr) (keyToTestBit k)
 ----------------------------------------------------------------
 
 -- |
---   The 'delete' function deletes a value by a key of 'AddrRange' from 'IPRTable'
+--   The 'delete' function deletes a value by a key of t'AddrRange' from 'IPRTable'
 --   and returns a new 'IPRTable'.
 --
 -- >>> delete "127.0.0.1" (insert "127.0.0.1" () empty) == (empty :: IPRTable IPv4 ())
@@ -217,7 +217,7 @@ node k v l r = Node k v l r
 ----------------------------------------------------------------
 
 -- |
---   The 'lookup' function looks up 'IPRTable' with a key of 'AddrRange'.
+--   The 'lookup' function looks up 'IPRTable' with a key of t'AddrRange'.
 --   If a routing information in 'IPRTable' matches the key, its value
 --   is returned.
 --
@@ -239,7 +239,7 @@ lookup :: Routable k => AddrRange k -> IPRTable k a -> Maybe a
 lookup k s = fmap snd (search k s Nothing)
 
 -- |
---   The 'lookupKeyValue' function looks up 'IPRTable' with a key of 'AddrRange'.
+--   The 'lookupKeyValue' function looks up 'IPRTable' with a key of t'AddrRange'.
 --   If a routing information in 'IPRTable' matches the key, both key and value
 --   are returned.
 --
@@ -335,7 +335,7 @@ lookupAll range = go []
 ----------------------------------------------------------------
 
 -- |
---   The 'findMatch' function looks up 'IPRTable' with a key of 'AddrRange'.
+--   The 'findMatch' function looks up 'IPRTable' with a key of t'AddrRange'.
 --   If the key matches routing informations in 'IPRTable', they are
 --   returned.
 --
@@ -359,13 +359,13 @@ findMatch k1 (Node k2 (Just vl) l r)
 
 -- |
 --   The 'fromList' function creates a new IP routing table from
---   a list of pairs of 'AddrRange' and value.
+--   a list of pairs of t'AddrRange' and value.
 fromList :: Routable k => [(AddrRange k, a)] -> IPRTable k a
 fromList = L.foldl' (\s (k, v) -> insert k v s) empty
 
 -- |
---   The 'toList' function creates a list of pairs of 'AddrRange' and
---   value from an IP routing table. The list is sorted by 'AddrRange'.
+--   The 'toList' function creates a list of pairs of t'AddrRange' and
+--   value from an IP routing table. The list is sorted by t'AddrRange'.
 --
 -- >>> let rt = fromList [("10.128.0.0/16",3),("10.0.0.0/8",1),("10.1.0.0/16",2)] :: IPRTable IPv4 Int
 -- >>> toList rt
@@ -380,7 +380,7 @@ foldt _ v Nil = v
 foldt func v rt@(Node _ _ l r) = foldt func (foldt func (func rt v) l) r
 
 -- | /O(n)/. Fold the keys and values in the IPRTable using the given
---   left-associative binary operator, in the order of 'AddrRange'.
+--   left-associative binary operator, in the order of t'AddrRange'.
 --   This is the counterpart of 'Data.Map.foldlWithKey' for 'IPRTable'.
 --
 --   @since 1.7.5
@@ -397,7 +397,7 @@ foldlWithKey f zr = go zr
 {-# INLINE foldlWithKey #-}
 
 -- | /O(n)/. Fold the keys and values in the IPRTable using the given
---   right-associative binary operator, in the order of 'AddrRange'.
+--   right-associative binary operator, in the order of t'AddrRange'.
 --   This is the counterpart of 'Data.Map.foldrWithKey' for 'IPRTable'.
 --
 --   @since 1.7.5
