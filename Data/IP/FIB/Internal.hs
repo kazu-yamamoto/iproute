@@ -4,7 +4,8 @@
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
--- | Internals of "Data.IP.FIB", currently DXR: the layout, the C search,
+-- | Internals of "Data.IP.FIB", currently
+--   <https://doi.org/10.1145/2378956.2378961 DXR>: the layout, the C search,
 --   construction, updates and compaction.  Not a stable API.
 module Data.IP.FIB.Internal where
 

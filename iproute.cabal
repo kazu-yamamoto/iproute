@@ -12,12 +12,13 @@ tested-with:
 homepage:      http://www.mew.org/~kazu/proj/iproute/
 synopsis:      IP Routing Table
 description:
-    IP Routing Table is a tree of IP ranges
-    to search one of them on the longest
-    match base. It is a kind of TRIE with one
-    way branching removed. Both IPv4 and IPv6
-    are supported. Data.IP.FIB builds
-    a compact table for fast lookups from it.
+    IP addresses and ranges for IPv4 and IPv6 (Data.IP),
+    a RIB (Data.IP.RIB, also known as Data.IP.RouteTable)
+    and a FIB (Data.IP.FIB) for longest-prefix match.
+    The RIB is a Radish tree, which can be updated,
+    and the FIB is a compact table based on
+    <https://doi.org/10.1145/2378956.2378961 DXR>,
+    which is built from the RIB for fast lookups.
 
 category:      Algorithms, Network
 build-type:    Simple
