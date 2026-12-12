@@ -14,7 +14,9 @@ import Data.IP.RouteTable.Poptrie.Internal (
     defaultLimits,
     fromIPRTableWith,
     limitsFor,
+    ptLiveLeaves,
     ptValues,
+    showPoptrie,
     updateWith,
  )
 import Data.Foldable (toList)
@@ -240,6 +242,23 @@ spec = do
                 `shouldBe` Left TooManyNodes
             () <$ updateWith defaultLimits{limitValues = 1} rt1 ["10.1.2.0/24"] pt0
                 `shouldBe` Left TooManyValues
+            () <$ updateWith defaultLimits{limitLeaves = 0} rt1 ["10.1.2.0/24"] pt0
+                `shouldBe` Left TooManyLeaves
+        it "rebuilds from the table when garbage overflows the limits" $ do
+            let rt0 =
+                    RT.fromList
+                        [("10.0.0.0/8", 1 :: Int), ("10.1.0.0/16", 2), ("10.1.2.0/24", 3)]
+                        :: RT.IPRTable IPv4 Int
+                rt1 = RT.insert "10.1.2.128/25" 4 rt0
+                pt0 = build (PT.fromIPRTable rt0)
+                fresh = build (PT.fromIPRTable rt1)
+                header = takeWhile (/= '\n') . showPoptrie
+                lim = defaultLimits{limitLeaves = toInteger (ptLiveLeaves fresh)}
+                upd l = build (updateWith l rt1 ["10.1.2.128/25"] pt0)
+            -- Without the limit, the update leaves garbage behind.
+            header (upd defaultLimits) `shouldNotBe` header fresh
+            header (upd lim) `shouldBe` header fresh
+            PT.lookup "10.1.2.200" (upd lim) `shouldBe` Just 4
     describe "compact" $ do
         it "drops unused values and keeps lookups" $ do
             let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral i :: Int) | i <- [0 .. 99]]
