@@ -295,6 +295,14 @@ search k1 (Node k2 (Just vl) l r) res
                 search k1 r $ Just (k2, vl)
     | otherwise = res
 
+-- | Routes contained in the range, the range itself included.
+within :: Routable k => AddrRange k -> IPRTable k a -> [(AddrRange k, a)]
+within _ Nil = []
+within k s@(Node k' _ l r)
+    | k >:> k' = toList s
+    | k' >:> k = within k (if isLeft k k' then l else r)
+    | otherwise = []
+
 -- |
 --   'lookupAll' is a version of 'lookup' that returns all entries matching the
 --    given key, not just the longest match.
