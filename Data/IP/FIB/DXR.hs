@@ -318,16 +318,16 @@ bigEntry w ne
 
 -- | Building a t'FIB' from a list.
 fromList :: (FIBKey k, Ord a) => [(AddrRange k, a)] -> FIB k a
-fromList = fromIPRTable . RT.fromList
+fromList = fromRIB . RT.fromList
 
 -- | Building a t'FIB' from a t'RIB'.
 --   'Ord' is used to share equal values.
-fromIPRTable :: (FIBKey k, Ord a) => RIB k a -> FIB k a
-fromIPRTable = fromIPRTableWith defaultThreshold
+fromRIB :: (FIBKey k, Ord a) => RIB k a -> FIB k a
+fromRIB = fromRIBWith defaultThreshold
 
--- | 'fromIPRTable' with the given threshold for second-level tables.
-fromIPRTableWith :: (FIBKey k, Ord a) => Int -> RIB k a -> FIB k a
-fromIPRTableWith th rt
+-- | 'fromRIB' with the given threshold for second-level tables.
+fromRIBWith :: (FIBKey k, Ord a) => Int -> RIB k a -> FIB k a
+fromRIBWith th rt
     | nvals >= fromIntegral leafFlag = tooLarge
     | otherwise = runST $ do
         dxTip <- unsafeIOToST (newIORef used)
