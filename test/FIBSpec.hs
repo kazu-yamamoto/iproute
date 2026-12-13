@@ -41,7 +41,10 @@ genBits width bases = do
 
 genTable :: RT.Routable a => Int -> (Integer -> a) -> Gen [(AddrRange a, Int)]
 genTable width toAddr = do
-    bases <- vectorOf 3 (chooseInteger (0, bit width - 1))
+    random <- vectorOf 3 (chooseInteger (0, bit width - 1))
+    -- Sometimes the ends of the address space too.
+    ends <- elements [[], [0], [bit width - 1], [0, bit width - 1]]
+    let bases = random ++ ends
     n <- choose (0, 300)
     nv <- elements [1, 3, 1000]
     replicateM n $ do
@@ -172,6 +175,22 @@ spec = do
             let d = FIB.fromList [("0.0.0.0/0", 1), ("10.0.0.0/8", 2)] :: FIB IPv4 Int
             FIB.lookup "10.1.1.1" d `shouldBe` Just 2
             FIB.lookup "192.0.2.1" d `shouldBe` Just 1
+        it "covers the ends of the address space" $ do
+            let rt4 = RT.fromList [("0.0.0.0/0", 1), ("255.255.255.255/32", 2), ("0.0.0.0/32", 3), ("255.255.0.0/16", 4)] :: RT.IPRTable IPv4 Int
+                qs4 = ["0.0.0.0", "0.0.0.1", "255.254.255.255", "255.255.0.0", "255.255.255.254", "255.255.255.255"]
+            forM_ [2, maxBound] $ \th ->
+                map (`FIB.lookup` fromIPRTableWith th rt4) qs4 `shouldBe` [Just 3, Just 1, Just 1, Just 4, Just 4, Just 2]
+            let rt6 = RT.fromList [("::/0", 1), ("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128", 2), ("::/128", 3), ("ffff::/16", 4)] :: RT.IPRTable IPv6 Int
+                qs6 = ["::", "::1", "fffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "ffff::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"]
+            forM_ [2, maxBound] $ \th ->
+                map (`FIB.lookup` fromIPRTableWith th rt6) qs6 `shouldBe` [Just 3, Just 1, Just 1, Just 4, Just 4, Just 2]
+            -- Updates at the ends too.
+            let rt4' = RT.delete "255.255.255.255/32" (RT.insert "255.255.255.0/24" 5 rt4)
+                d4 = FIB.update rt4' ["255.255.255.255/32", "255.255.255.0/24"] (fromIPRTableWith 2 rt4)
+            map (`FIB.lookup` d4) qs4 `shouldBe` [Just 3, Just 1, Just 1, Just 4, Just 5, Just 5]
+            let rt6' = RT.delete "::/0" rt6
+                d6 = FIB.update rt6' ["::/0"] (fromIPRTableWith 2 rt6)
+            map (`FIB.lookup` d6) qs6 `shouldBe` [Just 3, Nothing, Nothing, Just 4, Just 4, Just 2]
         it "matches host routes" $ do
             let d4 = FIB.fromList [("10.0.0.0/8", 1), ("10.1.2.3/32", 2)] :: FIB IPv4 Int
             FIB.lookup "10.1.2.3" d4 `shouldBe` Just 2
