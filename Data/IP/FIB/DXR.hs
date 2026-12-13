@@ -46,7 +46,14 @@ import qualified Data.IP.RouteTable.Internal as RT
 ----------------------------------------------------------------
 
 -- | Addresses that a t'FIB' can be keyed by: t'IPv4' and t'IPv6'.
-class Routable k => FIBKey k where
+class KeyBits k => FIBKey k
+
+instance FIBKey IPv4
+instance FIBKey IPv6
+
+-- The conversions between addresses and keys, apart from 'FIBKey' so
+-- that they stay out of the documentation.
+class Routable k => KeyBits k where
     -- The key as 128 bits, left-aligned.
     keyHi :: k -> Word64
     keyLo :: k -> Word64
@@ -54,14 +61,14 @@ class Routable k => FIBKey k where
     -- The address of the 128 bits.
     fromKey :: Word64 -> Word64 -> k
 
-instance FIBKey IPv4 where
+instance KeyBits IPv4 where
     keyHi (IP4 w) = fromIntegral w `unsafeShiftL` 32
     keyLo _ = 0
     fromKey h _ = IP4 (fromIntegral (h `unsafeShiftR` 32))
     {-# INLINE keyHi #-}
     {-# INLINE keyLo #-}
 
-instance FIBKey IPv6 where
+instance KeyBits IPv6 where
     keyHi (IP6W h _) = h
     keyLo (IP6W _ l) = l
     fromKey = IP6W
