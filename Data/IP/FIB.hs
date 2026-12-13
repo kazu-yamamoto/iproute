@@ -49,7 +49,7 @@ module Data.IP.FIB (
     fromList,
     lookup,
 
-    -- * RIB and FIB
+    -- * Pairing RIB and FIB
     WithRIB,
     fromRIB,
     rib,
