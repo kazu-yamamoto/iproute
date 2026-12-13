@@ -67,7 +67,7 @@ import qualified Data.List as L
 import Prelude hiding (lookup)
 
 import Data.IP.Range
-import Data.IP.FIB.Internal
+import Data.IP.FIB.DXR
 import Data.IP.RIB (RIB)
 import qualified Data.IP.RouteTable.Internal as RT
 

@@ -3,11 +3,13 @@
 {-# LANGUAGE NoStrict #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UnliftedFFITypes #-}
+{-# OPTIONS_HADDOCK hide #-}
 
--- | Internals of "Data.IP.FIB", currently
+-- | The current implementation of "Data.IP.FIB",
 --   <https://doi.org/10.1145/2378956.2378961 DXR>: the layout, the C search,
---   construction, updates and compaction.  Not a stable API.
-module Data.IP.FIB.Internal where
+--   construction, updates and compaction.  Exposed only for the tests;
+--   not a stable API.
+module Data.IP.FIB.DXR where
 
 -- NoStrict: many bindings below are only valid in some branches.
 
@@ -69,18 +71,18 @@ instance FIBKey IPv6 where
     {-# INLINE keyHi #-}
     {-# INLINE keyLo #-}
 
--- | A routing table for fast lookups, keyed by @k@, t'IPv4' or t'IPv6'.
+-- An entry (of the direct table or a second-level table) is a Word32:
 --
--- An entry (of the direct table or a second-level table) is a 'Word32':
---
--- * @1 << 31 | value@: a leaf.
--- * @f << 28 | (n - 1) << 21 | base@: n ranges of format f (0 to 3).
--- * @4 << 28 | block@: a second-level table of 'stepBits' bits.
--- * @5 << 28 | i@: the ranges described by @dxBig ! i@.
+-- * 1 << 31 | value: a leaf.
+-- * f << 28 | (n - 1) << 21 | base: n ranges of format f (0 to 3).
+-- * 4 << 28 | block: a second-level table of stepBits bits.
+-- * 5 << 28 | i: the ranges described by dxBig ! i.
 --
 -- The ranges of a chunk are sorted starts with values, in one of four
 -- formats: 16-bit starts and 16-bit values packed, 32-bit and 32-bit
 -- packed, 64-bit starts, or 128-bit starts.
+
+-- | A routing table for fast lookups, keyed by @k@, t'IPv4' or t'IPv6'.
 data FIB k a = FIB
     { dxDir :: UArray Int Word32
     -- ^ Entries for the top 'dirBits' bits

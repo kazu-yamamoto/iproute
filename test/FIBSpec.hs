@@ -9,7 +9,7 @@ import Data.IP
 import qualified Data.IP.RouteTable as RT
 import Data.IP.FIB (FIB)
 import qualified Data.IP.FIB as FIB
-import Data.IP.FIB.Internal (
+import Data.IP.FIB.DXR (
     compact,
     dxDir,
     Used (..),

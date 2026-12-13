@@ -33,7 +33,7 @@ library
         Data.IP
         Data.IP.Builder
         Data.IP.FIB
-        Data.IP.FIB.Internal
+        Data.IP.FIB.DXR
         Data.IP.Internal
         Data.IP.RIB
         Data.IP.RouteTable
