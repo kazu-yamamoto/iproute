@@ -1,12 +1,11 @@
-/* The search of Data.IP.RouteTable.Dxr below a direct table entry;
-   returns the value index + 1, or 0.  See Data/IP/RouteTable/Dxr/Internal.hs
-   for the layout. */
+/* The search of Data.IP.FIB below a direct table entry; returns the value
+   index + 1, or 0.  See Data/IP/FIB/DXR.hs for the layout. */
 
 #include <stddef.h>
 #include <stdint.h>
 
-#define DIR_BITS 16
-#define STEP 8
+#define DIRECT_TABLE_BITS 16
+#define SECOND_LEVEL_BITS 8
 
 /* The last range whose start is at most the key; the first start is the
    start of the chunk, so there is one. */
@@ -59,15 +58,15 @@ uint32_t iproute_dxr_walk(const uint32_t *l2, const uint64_t *big,
                           const uint64_t *s64, const uint32_t *v64,
                           const uint64_t *s128, const uint32_t *v128,
                           uint32_t e, uint64_t hi, uint64_t lo) {
-    unsigned dep = DIR_BITS;
+    unsigned dep = DIRECT_TABLE_BITS;
     for (;;) {
         if (e & 0x80000000u) return e & 0x7fffffffu;
         /* The 64 bits after the depth, which is from 16 to 56. */
         uint64_t top = (hi << dep) | (lo >> (64 - dep));
         uint32_t kind = e >> 28, n, base;
         if (kind == 4) {
-            e = l2[((size_t)(e & 0x0fffffffu) << STEP) | (size_t)(top >> (64 - STEP))];
-            dep += STEP;
+            e = l2[((size_t)(e & 0x0fffffffu) << SECOND_LEVEL_BITS) | (size_t)(top >> (64 - SECOND_LEVEL_BITS))];
+            dep += SECOND_LEVEL_BITS;
             continue;
         }
         if (kind == 5) {

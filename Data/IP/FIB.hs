@@ -26,10 +26,10 @@
 -- Equal values are shared in the table, so the fewer distinct values there
 -- are (say, next hops), the smaller it gets.
 --
--- When routes change, a t'Table' keeps the RIB and the FIB together and
+-- When routes change, a t'WithRIB' keeps the RIB and the FIB together and
 -- rebuilds only the part of the FIB that the change affects:
 --
--- >>> let t0 = fromRIB (RT.fromList [("10.0.0.0/8", 'a')]) :: Table IPv4 Char
+-- >>> let t0 = withRIB (RT.fromList [("10.0.0.0/8", 'a')]) :: WithRIB IPv4 Char
 -- >>> let t1 = insert "10.1.0.0/16" 'b' t0
 -- >>> lookup "10.1.2.3" (fib t1)
 -- Just 'b'
@@ -45,13 +45,13 @@ module Data.IP.FIB (
     -- * FIB
     FIB,
     FIBKey,
-    fromIPRTable,
+    fromRIB,
     fromList,
     lookup,
 
-    -- * RIB and FIB
-    Table,
-    fromRIB,
+    -- * Pairing RIB and FIB
+    WithRIB,
+    withRIB,
     rib,
     fib,
     insert,
@@ -59,7 +59,7 @@ module Data.IP.FIB (
     Change (..),
     applyChanges,
 
-    -- * Updating a FIB directly
+    -- * Low-level update
     update,
 ) where
 
@@ -67,7 +67,7 @@ import qualified Data.List as L
 import Prelude hiding (lookup)
 
 import Data.IP.Range
-import Data.IP.FIB.Internal
+import Data.IP.FIB.DXR
 import Data.IP.RIB (RIB)
 import qualified Data.IP.RouteTable.Internal as RT
 
@@ -76,31 +76,37 @@ import qualified Data.IP.RouteTable.Internal as RT
 -- >>> import qualified Data.IP.RouteTable as RT
 -- >>> import Prelude hiding (lookup)
 
--- | A t'RIB' together with a t'FIB' built from it, updated together.
-data Table k a = Table
+-- | A t'RIB' together with a t'FIB' built from it.
+--
+--   Updating a t'FIB' needs the new t'RIB' and every prefix that changed
+--   ('update'), and a mistake there silently gives a wrong t'FIB'.  A
+--   t'WithRIB' keeps the two in step instead: change it only with 'insert',
+--   'delete' and 'applyChanges', and look up in 'fib'.  Its API does not
+--   depend on how the t'FIB' is implemented.
+data WithRIB k a = WithRIB
     { rib :: RIB k a
     -- ^ The routes.
     , fib :: FIB k a
     -- ^ The table for lookups.
     }
 
--- | Building a t'Table' from a t'RIB'.
-fromRIB :: (FIBKey k, Ord a) => RIB k a -> Table k a
-fromRIB r = Table r (fromIPRTable r)
+-- | Pairing a t'RIB' with a t'FIB' built from it.
+withRIB :: (FIBKey k, Ord a) => RIB k a -> WithRIB k a
+withRIB r = WithRIB r (fromRIB r)
 
 -- | Inserting a route, updating only the part of the t'FIB' it affects.
-insert :: (FIBKey k, Ord a) => AddrRange k -> a -> Table k a -> Table k a
-insert k v (Table r f) = Table r' (update r' [k] f)
+insert :: (FIBKey k, Ord a) => AddrRange k -> a -> WithRIB k a -> WithRIB k a
+insert k v (WithRIB r f) = WithRIB r' (update r' [k] f)
   where
     r' = RT.insert k v r
 
 -- | Deleting a route, updating only the part of the t'FIB' it affects.
-delete :: (FIBKey k, Ord a) => AddrRange k -> Table k a -> Table k a
-delete k (Table r f) = Table r' (update r' [k] f)
+delete :: (FIBKey k, Ord a) => AddrRange k -> WithRIB k a -> WithRIB k a
+delete k (WithRIB r f) = WithRIB r' (update r' [k] f)
   where
     r' = RT.delete k r
 
--- | A change to a t'Table'.
+-- | A change to a t'WithRIB'.
 data Change k a
     = -- | Inserting a route, replacing the value of the same prefix.
       Insert (AddrRange k) a
@@ -109,8 +115,21 @@ data Change k a
     deriving (Eq, Show)
 
 -- | Applying changes in order, updating the t'FIB' once.
-applyChanges :: (FIBKey k, Ord a) => [Change k a] -> Table k a -> Table k a
-applyChanges cs (Table r f) = Table r' (update r' (map key cs) f)
+--
+--   Rebuilding the t'FIB' from the t'RIB' with 'fromRIB' takes time in
+--   proportion to the whole table (about 0.2 s for a million IPv4 routes),
+--   while this rebuilds only the parts the changes affect (some 0.02 ms a
+--   route), so it suits routes that keep changing, such as BGP updates.
+--   For a change of most of the table, a full reload for instance,
+--   'withRIB' is faster.  Now and then, an update also compacts the
+--   t'FIB', which takes longer; see 'update'.
+--
+--   Compared with 'insert' and 'delete' one by one, the batch yields a
+--   single new t'FIB', so lookups never see the changes half applied (a
+--   route replaced by more specific ones, say), and the new values are
+--   registered at once.
+applyChanges :: (FIBKey k, Ord a) => [Change k a] -> WithRIB k a -> WithRIB k a
+applyChanges cs (WithRIB r f) = WithRIB r' (update r' (map key cs) f)
   where
     r' = L.foldl' apply r cs
     apply t (Insert k v) = RT.insert k v t

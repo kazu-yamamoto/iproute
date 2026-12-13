@@ -33,7 +33,7 @@ library
         Data.IP
         Data.IP.Builder
         Data.IP.FIB
-        Data.IP.FIB.Internal
+        Data.IP.FIB.DXR
         Data.IP.Internal
         Data.IP.RIB
         Data.IP.RouteTable
@@ -41,6 +41,8 @@ library
 
     other-modules:
         Data.IP.Addr
+        Data.IP.FIB.DXR.Key
+        Data.IP.FIB.DXR.Prim
         Data.IP.Mask
         Data.IP.Op
         Data.IP.Range
@@ -77,6 +79,7 @@ test-suite spec
         appar,
         array,
         bytestring,
+        containers,
         network,
         safe,
         iproute
