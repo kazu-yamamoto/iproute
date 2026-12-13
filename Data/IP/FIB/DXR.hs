@@ -1,7 +1,4 @@
 {-# LANGUAGE FlexibleContexts #-}
-{-# LANGUAGE MagicHash #-}
-{-# LANGUAGE UnboxedTuples #-}
-{-# LANGUAGE UnliftedFFITypes #-}
 {-# OPTIONS_HADDOCK hide #-}
 
 -- | The current implementation of "Data.IP.FIB",
@@ -33,11 +30,10 @@ import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word
-import GHC.Exts (ByteArray#, Int (..), copyByteArray#, newByteArray#, (*#))
-import GHC.ST (ST (..))
 import Prelude hiding (lookup)
 
 import Data.IP.Addr
+import Data.IP.FIB.DXR.Prim
 import Data.IP.Op (makeAddrRange)
 import Data.IP.Range
 import Data.IP.RIB (RIB)
@@ -153,32 +149,25 @@ tooLarge = error "Data.IP.FIB: the table is too large"
 ----------------------------------------------------------------
 -- Lookup
 
--- The search below a direct table entry; see cbits/iproute_dxr.c.
-foreign import ccall unsafe "iproute_dxr_walk"
-    c_walk
-        :: ByteArray#
-        -> ByteArray#
-        -> ByteArray#
-        -> ByteArray#
-        -> ByteArray#
-        -> ByteArray#
-        -> ByteArray#
-        -> ByteArray#
-        -> Word32
-        -> Word64
-        -> Word64
-        -> Word32
-
 -- | Longest-prefix match: the value of the most specific route that
 --   contains the address.
 lookup :: FIBKey k => k -> FIB k a -> Maybe a
 lookup k d
     | e .&. leafFlag /= 0 = value (e .&. complement leafFlag)
-    | otherwise = case (dxSecondLevelTables d, dxLargeChunks d, dxRangeTable16 d, dxRangeTable32 d) of
-        (UArray _ _ _ l2, UArray _ _ _ big, UArray _ _ _ r16, UArray _ _ _ r32) ->
-            case (dxRangeTable64Starts d, dxRangeTable64Values d, dxRangeTable128Starts d, dxRangeTable128Values d) of
-                (UArray _ _ _ s64, UArray _ _ _ v64, UArray _ _ _ s128, UArray _ _ _ v128) ->
-                    value (c_walk l2 big r16 r32 s64 v64 s128 v128 e hi (keyLo k))
+    | otherwise =
+        value $
+            searchBelow
+                (dxSecondLevelTables d)
+                (dxLargeChunks d)
+                (dxRangeTable16 d)
+                (dxRangeTable32 d)
+                (dxRangeTable64Starts d)
+                (dxRangeTable64Values d)
+                (dxRangeTable128Starts d)
+                (dxRangeTable128Values d)
+                e
+                hi
+                (keyLo k)
   where
     hi = keyHi k
     e = unsafeAt (dxDirectTable d) (fromIntegral (hi `unsafeShiftR` (64 - directTableBits)))
@@ -716,16 +705,3 @@ newWord32s n = newArray (0, n) 0
 
 newInts :: Int -> ST s (STUArray s Int Int)
 newInts n = newArray (0, n) 0
-
--- An uninitialized array of n elements of sz bytes.
-newU :: Int -> Int -> ST s (STUArray s Int e)
-newU (I# sz) n@(I# n#) = ST $ \s0 -> case newByteArray# (sz *# n#) s0 of
-    (# s1, mba #) -> (# s1, STUArray 0 (n - 1) n mba #)
-
--- A new array of n elements of sz bytes, starting with a copy of the
--- first m of a.
-grow :: Int -> UArray Int e -> Int -> Int -> ST s (STUArray s Int e)
-grow sz@(I# sz#) (UArray _ _ _ ba) (I# m) n = do
-    STUArray l u k mba <- newU sz n
-    ST $ \s0 -> case copyByteArray# ba 0# mba 0# (sz# *# m) s0 of
-        s1 -> (# s1, STUArray l u k mba #)
