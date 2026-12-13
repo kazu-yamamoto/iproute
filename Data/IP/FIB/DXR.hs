@@ -29,7 +29,6 @@ import Data.Array.Unsafe (unsafeFreeze, unsafeThaw)
 import Data.Bits
 import Data.IORef (IORef, atomicModifyIORef', atomicWriteIORef, newIORef)
 import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
-import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word
@@ -185,23 +184,25 @@ lookup k d
 -- Prefixes as (first, last, value index), in the order of 'RT.toList' (by
 -- address, outer first), to the points where the value changes.
 changePoints :: [(Key, Key, Word32)] -> [(Key, Word32)]
-changePoints = normalize . go [(maxKey, 0)] [(Key 0 0, 0)]
+changePoints = go [(maxKey, 0)] [(Key 0 0, 0)]
   where
     go st acc [] = reverse (popAll st acc)
     go st acc rs@((s, e, v) : rest) = case st of
-        (t, _) : st'@((_, w) : _) | t < s -> go st' ((succKey t, w) : acc) rs
-        _ -> go ((e, v) : st) ((s, v) : acc) rest
+        (t, _) : st'@((_, w) : _) | t < s -> go st' (emit (succKey t) w acc) rs
+        _ -> go ((e, v) : st) (emit s v acc) rest
     -- Nothing follows a prefix that ends the address space.
     popAll ((t, _) : st@((_, w) : _)) acc
         | t == maxKey = popAll st acc
-        | otherwise = popAll st ((succKey t, w) : acc)
+        | otherwise = popAll st (emit (succKey t) w acc)
     popAll _ acc = acc
-    -- The last value at a point wins; equal neighbours merge.
-    normalize ps = dedup (map last (L.groupBy (\x y -> fst x == fst y) ps))
-    dedup (x@(_, a) : y@(_, b) : r)
-        | a == b = dedup (x : r)
-        | otherwise = x : dedup (y : r)
-    dedup r = r
+    -- Points come in order: the last value at a point wins, and a point
+    -- with the value before it is dropped.
+    emit p v acc = case acc of
+        (q, _) : rest | q == p -> push rest
+        _ -> push acc
+      where
+        push a@((_, w) : _) | w == v = a
+        push a = (p, v) : a
 
 -- | A chunk: one value, or the ranges from its start.
 data Chunk = Leaf Word32 | Ranges [(Key, Word32)]

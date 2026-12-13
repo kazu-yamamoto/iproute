@@ -117,7 +117,7 @@ data Change k a
 -- | Applying changes in order, updating the t'FIB' once.
 --
 --   Rebuilding the t'FIB' from the t'RIB' with 'fromRIB' takes time in
---   proportion to the whole table (about 0.3 s for a million IPv4 routes),
+--   proportion to the whole table (about 0.2 s for a million IPv4 routes),
 --   while this rebuilds only the parts the changes affect (some 0.02 ms a
 --   route), so it suits routes that keep changing, such as BGP updates.
 --   For a change of most of the table, a full reload for instance,
