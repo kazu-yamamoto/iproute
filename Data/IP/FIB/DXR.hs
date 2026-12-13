@@ -401,7 +401,7 @@ fromRIB = fromRIBWith defaultThreshold
 -- | 'fromRIB' with the given threshold for second-level tables.
 fromRIBWith :: (FIBKey k, Ord a) => Int -> RIB k a -> FIB k a
 fromRIBWith th rt
-    | nvals >= fromIntegral leafFlag = tooLarge
+    | fromIntegral nvals >= (fromIntegral leafFlag :: Word64) = tooLarge
     | otherwise = runST $ do
         b <- newBuilding
         dir <- newU 4 (bit directTableBits)
@@ -501,7 +501,7 @@ update rt ps d0 = runST $ do
                 n' = n + length new'
                 -- Lazy: claims the values only when they fit.
                 ~(vs, vtip) = appendValues x n new'
-             in if n' >= fromIntegral leafFlag
+             in if fromIntegral n' >= (fromIntegral leafFlag :: Word64)
                     then tooLarge
                     else
                         x
