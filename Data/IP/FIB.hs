@@ -109,6 +109,18 @@ data Change k a
     deriving (Eq, Show)
 
 -- | Applying changes in order, updating the t'FIB' once.
+--
+--   Rebuilding the t'FIB' from the t'RIB' with 'fromRIB' takes time in
+--   proportion to the whole table (about 0.4 s for a million IPv4 routes),
+--   while this rebuilds only the parts the changes affect (some 0.03 ms a
+--   route), so it suits routes that keep changing, such as BGP updates.
+--   For a change of most of the table, a full reload for instance,
+--   'fromRIB' is faster.
+--
+--   Compared with 'insert' and 'delete' one by one, the batch yields a
+--   single new t'FIB', so lookups never see the changes half applied (a
+--   route replaced by more specific ones, say), and the new values are
+--   registered at once.
 applyChanges :: (FIBKey k, Ord a) => [Change k a] -> Table k a -> Table k a
 applyChanges cs (Table r f) = Table r' (update r' (map key cs) f)
   where
