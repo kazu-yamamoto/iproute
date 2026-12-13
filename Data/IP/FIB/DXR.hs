@@ -27,7 +27,8 @@ import qualified Data.Array.Base as A
 import Data.Array.ST (STArray, newArray)
 import Data.Array.Unsafe (unsafeFreeze, unsafeThaw)
 import Data.Bits
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', atomicWriteIORef, newIORef)
+import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -234,87 +235,151 @@ formatOf dep nvals rs
 ----------------------------------------------------------------
 -- Construction
 
--- New entries of the arrays, in reverse, after the used ones.
-data NewEntries = NewEntries
-    { newUsed :: Used
-    , newRangeTable16 :: [Word32]
-    , newRangeTable32 :: [Word64]
-    , newRangeTable64Starts :: [Word64]
-    , newRangeTable64Values :: [Word32]
-    , newRangeTable128Starts :: [Word64]
-    , newRangeTable128Values :: [Word32]
-    , newLargeChunks :: [Word64]
-    , newSecondLevelTables :: [Word32]
+-- The arrays being built, which grow when full, and their used parts.
+data Building s = Building
+    { buildingUsed :: STRef s Used
+    , buildingRangeTable16 :: STRef s (STUArray s Int Word32)
+    , buildingRangeTable32 :: STRef s (STUArray s Int Word64)
+    , buildingRangeTable64Starts :: STRef s (STUArray s Int Word64)
+    , buildingRangeTable64Values :: STRef s (STUArray s Int Word32)
+    , buildingRangeTable128Starts :: STRef s (STUArray s Int Word64)
+    , buildingRangeTable128Values :: STRef s (STUArray s Int Word32)
+    , buildingLargeChunks :: STRef s (STUArray s Int Word64)
+    , buildingSecondLevelTables :: STRef s (STUArray s Int Word32)
     }
 
-noNewEntries :: Used -> NewEntries
-noNewEntries u = NewEntries u [] [] [] [] [] [] [] []
+-- Empty arrays.
+newBuilding :: ST s (Building s)
+newBuilding = do
+    buildingUsed <- newSTRef (Used 0 0 0 0 0 0)
+    buildingRangeTable16 <- newU 4 1024 >>= newSTRef
+    buildingRangeTable32 <- newU 8 1024 >>= newSTRef
+    buildingRangeTable64Starts <- newU 8 1024 >>= newSTRef
+    buildingRangeTable64Values <- newU 4 1024 >>= newSTRef
+    buildingRangeTable128Starts <- newU 8 1024 >>= newSTRef
+    buildingRangeTable128Values <- newU 4 1024 >>= newSTRef
+    buildingLargeChunks <- newU 8 1024 >>= newSTRef
+    buildingSecondLevelTables <- newU 4 1024 >>= newSTRef
+    return Building{..}
+
+-- The arrays of d to append to: themselves when owned, otherwise copies
+-- with room.
+buildingFrom :: Bool -> FIB k a -> ST s (Building s)
+buildingFrom owned d = do
+    let arr sz a m
+            | owned = unsafeThawSTUArray a
+            | otherwise = grow sz a m (m + m `div` 2 + 64)
+    buildingUsed <- newSTRef u
+    buildingRangeTable16 <- arr 4 (dxRangeTable16 d) (usedRangeTable16 u) >>= newSTRef
+    buildingRangeTable32 <- arr 8 (dxRangeTable32 d) (usedRangeTable32 u) >>= newSTRef
+    buildingRangeTable64Starts <- arr 8 (dxRangeTable64Starts d) (usedRangeTable64 u) >>= newSTRef
+    buildingRangeTable64Values <- arr 4 (dxRangeTable64Values d) (usedRangeTable64 u) >>= newSTRef
+    buildingRangeTable128Starts <- arr 8 (dxRangeTable128Starts d) (2 * usedRangeTable128 u) >>= newSTRef
+    buildingRangeTable128Values <- arr 4 (dxRangeTable128Values d) (usedRangeTable128 u) >>= newSTRef
+    buildingLargeChunks <- arr 8 (dxLargeChunks d) (usedLargeChunks u) >>= newSTRef
+    buildingSecondLevelTables <- arr 4 (dxSecondLevelTables d) (usedSecondLevelTables u) >>= newSTRef
+    return Building{..}
+  where
+    u = dxUsed d
+
+-- The array of ref with room for n elements of sz bytes.
+room :: Int -> STRef s (STUArray s Int e) -> Int -> ST s (STUArray s Int e)
+room sz ref n = do
+    a@(STUArray _ _ cap _) <- readSTRef ref
+    if n <= cap
+        then return a
+        else do
+            a' <- growM sz a cap (n + n `div` 2 + 64)
+            writeSTRef ref a'
+            return a'
+
+-- The array of ref, frozen; shrunk to n elements of sz bytes if exact.
+frozen :: Bool -> Int -> STRef s (STUArray s Int e) -> Int -> ST s (UArray Int e)
+frozen exact sz ref n = do
+    a <- readSTRef ref
+    a' <- if exact then shrinkM sz a n else return a
+    unsafeFreezeSTUArray a'
+
+-- Reserves a second-level table, returning its offset.
+reserveTable :: Building s -> ST s Int
+reserveTable b = do
+    u <- readSTRef (buildingUsed b)
+    let off = usedSecondLevelTables u
+    when (off `shiftR` secondLevelBits >= bit 28) tooLarge
+    _ <- room 4 (buildingSecondLevelTables b) (off + bit secondLevelBits)
+    writeSTRef (buildingUsed b) u{usedSecondLevelTables = off + bit secondLevelBits}
+    return off
+
+-- Writes an entry of a second-level table; the array may have grown.
+writeSecondLevel :: Building s -> Int -> Word32 -> ST s ()
+writeSecondLevel b i e = do
+    a <- readSTRef (buildingSecondLevelTables b)
+    unsafeWrite a i e
 
 -- The entry of a chunk at depth dep: a leaf, its ranges, or a
 -- second-level table when it has more than th ranges.
-entry :: Int -> Int -> Int -> Chunk -> NewEntries -> (Word32, NewEntries)
-entry _ _ _ (Leaf v) ne = (leafFlag .|. v, ne)
-entry th nvals dep (Ranges rs@((lo, cur) : rest)) ne
-    | n > th && dep + secondLevelBits <= 56 =
+entry :: Building s -> Int -> Int -> Int -> Chunk -> ST s Word32
+entry _ _ _ _ (Leaf v) = return (leafFlag .|. v)
+entry b th nvals dep (Ranges rs@((lo, cur) : rest))
+    | n > th && dep + secondLevelBits <= 56 = do
+        off <- reserveTable b
         let subs = chunksIn lo (128 - dep - secondLevelBits) (bit secondLevelBits) cur rest
-            step (acc, x) c = let (e, x') = entry th nvals (dep + secondLevelBits) c x in (e : acc, x')
-            (es, ne1) = L.foldl' step ([], ne) subs
-            u = newUsed ne1
-            blk = usedSecondLevelTables u `shiftR` secondLevelBits
-         in if blk >= bit 28
-                then tooLarge
-                else
-                    ( 4 `shiftL` 28 .|. fromIntegral blk
-                    , ne1{newSecondLevelTables = es ++ newSecondLevelTables ne1, newUsed = u{usedSecondLevelTables = usedSecondLevelTables u + bit secondLevelBits}}
-                    )
-    | n <= 128 && base < bit 21 =
-        (fromIntegral f `shiftL` 28 .|. fromIntegral (n - 1) `shiftL` 21 .|. fromIntegral base, ne')
-    | fromIntegral base + fromIntegral n > (bit 32 :: Word64) = tooLarge
-    | otherwise = bigEntry (fromIntegral f `shiftL` 61 .|. fromIntegral n `shiftL` 32 .|. fromIntegral base) ne'
+        forM_ (zip [0 ..] subs) $ \(j, c) ->
+            entry b th nvals (dep + secondLevelBits) c >>= writeSecondLevel b (off + j)
+        return (4 `shiftL` 28 .|. fromIntegral (off `shiftR` secondLevelBits))
+    | otherwise = do
+        u <- readSTRef (buildingUsed b)
+        let base = case f of
+                0 -> usedRangeTable16 u
+                1 -> usedRangeTable32 u
+                2 -> usedRangeTable64 u
+                _ -> usedRangeTable128 u
+            end = base + n
+            at = zip [base ..] rs
+        case f of
+            0 -> do
+                a <- room 4 (buildingRangeTable16 b) end
+                forM_ at $ \(i, (p, v)) -> unsafeWrite a i (fromIntegral (start 16 p) `shiftL` 16 .|. v)
+                writeSTRef (buildingUsed b) u{usedRangeTable16 = end}
+            1 -> do
+                a <- room 8 (buildingRangeTable32 b) end
+                forM_ at $ \(i, (p, v)) -> unsafeWrite a i (start 32 p `shiftL` 32 .|. fromIntegral v)
+                writeSTRef (buildingUsed b) u{usedRangeTable32 = end}
+            2 -> do
+                ss <- room 8 (buildingRangeTable64Starts b) end
+                vs <- room 4 (buildingRangeTable64Values b) end
+                forM_ at $ \(i, (p, v)) -> unsafeWrite ss i (start 64 p) >> unsafeWrite vs i v
+                writeSTRef (buildingUsed b) u{usedRangeTable64 = end}
+            _ -> do
+                ss <- room 8 (buildingRangeTable128Starts b) (2 * end)
+                vs <- room 4 (buildingRangeTable128Values b) end
+                forM_ at $ \(i, (Key h l, v)) -> do
+                    unsafeWrite ss (2 * i) h
+                    unsafeWrite ss (2 * i + 1) l
+                    unsafeWrite vs i v
+                writeSTRef (buildingUsed b) u{usedRangeTable128 = end}
+        if n <= 128 && base < bit 21
+            then return (fromIntegral f `shiftL` 28 .|. fromIntegral (n - 1) `shiftL` 21 .|. fromIntegral base)
+            else
+                if fromIntegral end > (bit 32 :: Word64)
+                    then tooLarge
+                    else largeChunk b (fromIntegral f `shiftL` 61 .|. fromIntegral n `shiftL` 32 .|. fromIntegral base)
   where
     n = length rs
     f = formatOf dep nvals rs
-    u0 = newUsed ne
-    base = case f of
-        0 -> usedRangeTable16 u0
-        1 -> usedRangeTable32 u0
-        2 -> usedRangeTable64 u0
-        _ -> usedRangeTable128 u0
     sh = 128 - dep
     start w p = bitsAt p (sh - w) w
-    -- Lazy: not needed for a second-level table.
-    ~ne' = case f of
-        0 ->
-            ne
-                { newUsed = u0{usedRangeTable16 = base + n}
-                , newRangeTable16 = pushAll (\(p, v) -> fromIntegral (start 16 p) `shiftL` 16 .|. v) rs (newRangeTable16 ne)
-                }
-        1 ->
-            ne
-                { newUsed = u0{usedRangeTable32 = base + n}
-                , newRangeTable32 = pushAll (\(p, v) -> start 32 p `shiftL` 32 .|. fromIntegral v) rs (newRangeTable32 ne)
-                }
-        2 ->
-            ne
-                { newUsed = u0{usedRangeTable64 = base + n}
-                , newRangeTable64Starts = pushAll (start 64 . fst) rs (newRangeTable64Starts ne)
-                , newRangeTable64Values = pushAll snd rs (newRangeTable64Values ne)
-                }
-        _ ->
-            ne
-                { newUsed = u0{usedRangeTable128 = base + n}
-                , newRangeTable128Starts = L.foldl' (\a (Key h l, _) -> l : h : a) (newRangeTable128Starts ne) rs
-                , newRangeTable128Values = pushAll snd rs (newRangeTable128Values ne)
-                }
-entry _ _ _ (Ranges []) _ = error "Data.IP.FIB.entry"
+entry _ _ _ _ (Ranges []) = error "Data.IP.FIB.entry"
 
-bigEntry :: Word64 -> NewEntries -> (Word32, NewEntries)
-bigEntry w ne
-    | i >= bit 28 = tooLarge
-    | otherwise = (5 `shiftL` 28 .|. fromIntegral i, ne{newLargeChunks = w : newLargeChunks ne, newUsed = u{usedLargeChunks = i + 1}})
-  where
-    u = newUsed ne
-    i = usedLargeChunks u
+largeChunk :: Building s -> Word64 -> ST s Word32
+largeChunk b w = do
+    u <- readSTRef (buildingUsed b)
+    let i = usedLargeChunks u
+    when (i >= bit 28) tooLarge
+    a <- room 8 (buildingLargeChunks b) (i + 1)
+    unsafeWrite a i w
+    writeSTRef (buildingUsed b) u{usedLargeChunks = i + 1}
+    return (5 `shiftL` 28 .|. fromIntegral i)
 
 -- | Building a t'FIB' from a list.
 fromList :: (FIBKey k, Ord a) => [(AddrRange k, a)] -> FIB k a
@@ -330,21 +395,25 @@ fromRIBWith :: (FIBKey k, Ord a) => Int -> RIB k a -> FIB k a
 fromRIBWith th rt
     | nvals >= fromIntegral leafFlag = tooLarge
     | otherwise = runST $ do
-        dxTip <- unsafeIOToST (newIORef used)
+        b <- newBuilding
+        dir <- newU 4 (bit directTableBits)
+        forM_ (zip [0 ..] cs) $ \(c, ch) -> entry b th nvals directTableBits ch >>= unsafeWrite dir c
+        dxUsed <- readSTRef (buildingUsed b)
+        let u = dxUsed
+        dxDirectTable <- unsafeFreezeSTUArray dir
+        dxRangeTable16 <- frozen True 4 (buildingRangeTable16 b) (usedRangeTable16 u)
+        dxRangeTable32 <- frozen True 8 (buildingRangeTable32 b) (usedRangeTable32 u)
+        dxRangeTable64Starts <- frozen True 8 (buildingRangeTable64Starts b) (usedRangeTable64 u)
+        dxRangeTable64Values <- frozen True 4 (buildingRangeTable64Values b) (usedRangeTable64 u)
+        dxRangeTable128Starts <- frozen True 8 (buildingRangeTable128Starts b) (2 * usedRangeTable128 u)
+        dxRangeTable128Values <- frozen True 4 (buildingRangeTable128Values b) (usedRangeTable128 u)
+        dxLargeChunks <- frozen True 8 (buildingLargeChunks b) (usedLargeChunks u)
+        dxSecondLevelTables <- frozen True 4 (buildingSecondLevelTables b) (usedSecondLevelTables u)
+        dxTip <- unsafeIOToST (newIORef u)
         dxValuesTip <- unsafeIOToST (newIORef nvals)
-        let dxDirectTable = fromRev (bit directTableBits) dirR
-            dxSecondLevelTables = fromRev (usedSecondLevelTables used) (newSecondLevelTables ne)
-            dxLargeChunks = fromRev (usedLargeChunks used) (newLargeChunks ne)
-            dxRangeTable16 = fromRev (usedRangeTable16 used) (newRangeTable16 ne)
-            dxRangeTable32 = fromRev (usedRangeTable32 used) (newRangeTable32 ne)
-            dxRangeTable64Starts = fromRev (usedRangeTable64 used) (newRangeTable64Starts ne)
-            dxRangeTable64Values = fromRev (usedRangeTable64 used) (newRangeTable64Values ne)
-            dxRangeTable128Starts = fromRev (2 * usedRangeTable128 used) (newRangeTable128Starts ne)
-            dxRangeTable128Values = fromRev (usedRangeTable128 used) (newRangeTable128Values ne)
-            dxUsed = used
-            dxValues = listArray (0, nvals - 1) vs
+        let dxValues = listArray (0, nvals - 1) vs
             dxValueIndices = ids
-            dxLiveSize = total used
+            dxLiveSize = total u
             dxLiveValues = nvals
             dxThreshold = th
         return FIB{..}
@@ -355,20 +424,9 @@ fromRIBWith th rt
     ids = M.fromDistinctAscList (zip vs [1 ..])
     routes = [(start, setLow start (128 - mlen r), ids M.! v) | (r, v) <- ents, let start = keyOf (addr r)]
     cs = chunksIn (Key 0 0) (128 - directTableBits) (bit directTableBits) 0 (changePoints routes)
-    step (acc, x) c = let (e, x') = entry th nvals directTableBits c x in (e : acc, x')
-    (dirR, ne) = L.foldl' step ([], noNewEntries (Used 0 0 0 0 0 0)) cs
-    used = newUsed ne
 
 keyOf :: FIBKey k => k -> Key
 keyOf a = Key (keyHi a) (keyLo a)
-
--- An array of the n elements in reverse.
-fromRev :: A.IArray UArray e => Int -> [e] -> UArray Int e
-fromRev n xs = A.unsafeArray (0, n - 1) (zip [n - 1, n - 2 ..] xs)
-
--- Pushes the images of xs onto a list in reverse.
-pushAll :: (a -> b) -> [a] -> [b] -> [b]
-pushAll f xs acc = L.foldl' (\a x -> f x : a) acc xs
 
 ----------------------------------------------------------------
 -- Updates
@@ -389,8 +447,35 @@ pushAll f xs acc = L.foldl' (\a x -> f x : a) acc xs
 --   table, and the values when new ones appear, so a batch of changes is
 --   cheaper in one call than in many.
 update :: (FIBKey k, Ord a) => RIB k a -> [AddrRange k] -> FIB k a -> FIB k a
-update rt ps d0 = commit d ne dirs
+update rt ps d0 = runST $ do
+    -- Appends in place when d is the newest version; the others copy.
+    owned <- unsafeIOToST $ atomicModifyIORef' (dxTip d) $ \cur ->
+        if cur == old then (claimed, True) else (cur, False)
+    b <- buildingFrom owned d
+    dir <- grow 4 (dxDirectTable d) (bit directTableBits) (bit directTableBits)
+    forM_ cps $ \(c, qs) ->
+        go b directTableBits (unsafeAt (dxDirectTable d) c) (shiftLKey (Key 0 (fromIntegral c)) sh0) qs >>= unsafeWrite dir c
+    dxUsed <- readSTRef (buildingUsed b)
+    let u = dxUsed
+    dxDirectTable <- unsafeFreezeSTUArray dir
+    dxRangeTable16 <- frozen False 4 (buildingRangeTable16 b) (usedRangeTable16 u)
+    dxRangeTable32 <- frozen False 8 (buildingRangeTable32 b) (usedRangeTable32 u)
+    dxRangeTable64Starts <- frozen False 8 (buildingRangeTable64Starts b) (usedRangeTable64 u)
+    dxRangeTable64Values <- frozen False 4 (buildingRangeTable64Values b) (usedRangeTable64 u)
+    dxRangeTable128Starts <- frozen False 8 (buildingRangeTable128Starts b) (2 * usedRangeTable128 u)
+    dxRangeTable128Values <- frozen False 4 (buildingRangeTable128Values b) (usedRangeTable128 u)
+    dxLargeChunks <- frozen False 8 (buildingLargeChunks b) (usedLargeChunks u)
+    dxSecondLevelTables <- frozen False 4 (buildingSecondLevelTables b) (usedSecondLevelTables u)
+    dxTip <-
+        if owned
+            then unsafeIOToST (atomicWriteIORef (dxTip d) u) >> return (dxTip d)
+            else unsafeIOToST (newIORef u)
+    let FIB{dxValues, dxValuesTip, dxValueIndices, dxLiveSize, dxLiveValues, dxThreshold} = d
+    return FIB{..}
   where
+    old = dxUsed d
+    -- No version has this, so others copy while d is being updated.
+    claimed = Used (-1) 0 0 0 0 0
     d1 = if needCompact d0 then compact d0 else d0
     d = intern d1
     -- Values of the changed prefixes may be new; the others are known.
@@ -426,33 +511,23 @@ update rt ps d0 = commit d ne dirs
                 , let (s, e, _) = q
                 , c <- [fromIntegral (bitsAt s sh0 directTableBits) .. fromIntegral (bitsAt e sh0 directTableBits)]
                 ]
-    step (acc, x) (c, qs) =
-        let (en, x') = go directTableBits (unsafeAt (dxDirectTable d) c) (shiftLKey (Key 0 (fromIntegral c)) sh0) qs x
-         in ((c, en) : acc, x')
-    (dirs, ne) = L.foldl' step ([], noNewEntries (dxUsed d)) cps
     -- Descends into a second-level table while every prefix fits in one of
     -- its subchunks, copying the table; otherwise rebuilds the chunk.
-    go dep en lo qs ne1
-        | en `shiftR` 28 == 4 && all (\(_, _, m) -> m >= dep + secondLevelBits) qs =
-            let off = fromIntegral (en .&. 0x0fffffff) `shiftL` secondLevelBits
+    go b dep en lo qs
+        | en `shiftR` 28 == 4 && all (\(_, _, m) -> m >= dep + secondLevelBits) qs = do
+            let off0 = fromIntegral (en .&. 0x0fffffff) `shiftL` secondLevelBits
                 shd = 128 - dep - secondLevelBits
                 sub (s, _, _) = fromIntegral (bitsAt s shd secondLevelBits) :: Int
                 groups = M.fromListWith (++) [(sub q, [q]) | q <- qs]
-                child (acc, x) (i, gs) =
-                    let (en', x') = go (dep + secondLevelBits) (unsafeAt (dxSecondLevelTables d) (off + i)) (orKey lo (shiftLKey (Key 0 (fromIntegral i)) shd)) gs x
-                     in (M.insert i en' acc, x')
-                (subs, ne2) = L.foldl' child (M.empty, ne1) (M.toAscList groups)
-                -- In reverse, like the other new entries.
-                blkR = [M.findWithDefault (unsafeAt (dxSecondLevelTables d) (off + j)) j subs | j <- [bit secondLevelBits - 1, bit secondLevelBits - 2 .. 0]]
-                u = newUsed ne2
-                nblk = usedSecondLevelTables u `shiftR` secondLevelBits
-             in if nblk >= bit 28
-                    then tooLarge
-                    else
-                        ( 4 `shiftL` 28 .|. fromIntegral nblk
-                        , ne2{newSecondLevelTables = blkR ++ newSecondLevelTables ne2, newUsed = u{usedSecondLevelTables = usedSecondLevelTables u + bit secondLevelBits}}
-                        )
-        | otherwise = entry th nvals dep (rebuild dep lo) ne1
+            off <- reserveTable b
+            forM_ [0 .. bit secondLevelBits - 1] $ \j -> do
+                let en0 = unsafeAt (dxSecondLevelTables d) (off0 + j)
+                en' <- case M.lookup j groups of
+                    Nothing -> return en0
+                    Just gs -> go b (dep + secondLevelBits) en0 (orKey lo (shiftLKey (Key 0 (fromIntegral j)) shd)) gs
+                writeSecondLevel b (off + j) en'
+            return (4 `shiftL` 28 .|. fromIntegral (off `shiftR` secondLevelBits))
+        | otherwise = entry b th nvals dep (rebuild dep lo)
     -- The chunk of dep bits at lo, from the table.
     rebuild dep lo =
         let q = case lo of Key h l -> makeAddrRange (fromKey h l) dep
@@ -501,46 +576,6 @@ thawV = unsafeThaw
 
 newV :: Int -> ST s (STArray s Int a)
 newV n = newArray (0, n - 1) (error "Data.IP.FIB: no value")
-
--- Appends the new entries in place when d is the newest version and they
--- fit; otherwise copies the arrays with room.  The direct table is always
--- copied, since older versions keep theirs.
-commit :: FIB k a -> NewEntries -> [(Int, Word32)] -> FIB k a
-commit d@FIB{dxValues, dxValuesTip, dxValueIndices, dxLiveSize, dxLiveValues, dxThreshold} ne dirs = runST $ do
-    owned <- unsafeIOToST $ atomicModifyIORef' (dxTip d) $ \cur ->
-        if cur == old && fits then (new, True) else (cur, False)
-    dxTip <- if owned then return (dxTip d) else unsafeIOToST (newIORef new)
-    let put sz a m m' xs
-            | owned && null xs = return a
-            | otherwise = do
-                ma <- if owned then unsafeThawSTUArray a else grow sz a m (m' + m' `div` 2 + 64)
-                zipWithM_ (unsafeWrite ma) [m' - 1, m' - 2 ..] xs
-                unsafeFreezeSTUArray ma
-    dxRangeTable16 <- put 4 (dxRangeTable16 d) (usedRangeTable16 old) (usedRangeTable16 new) (newRangeTable16 ne)
-    dxRangeTable32 <- put 8 (dxRangeTable32 d) (usedRangeTable32 old) (usedRangeTable32 new) (newRangeTable32 ne)
-    dxRangeTable64Starts <- put 8 (dxRangeTable64Starts d) (usedRangeTable64 old) (usedRangeTable64 new) (newRangeTable64Starts ne)
-    dxRangeTable64Values <- put 4 (dxRangeTable64Values d) (usedRangeTable64 old) (usedRangeTable64 new) (newRangeTable64Values ne)
-    dxRangeTable128Starts <- put 8 (dxRangeTable128Starts d) (2 * usedRangeTable128 old) (2 * usedRangeTable128 new) (newRangeTable128Starts ne)
-    dxRangeTable128Values <- put 4 (dxRangeTable128Values d) (usedRangeTable128 old) (usedRangeTable128 new) (newRangeTable128Values ne)
-    dxLargeChunks <- put 8 (dxLargeChunks d) (usedLargeChunks old) (usedLargeChunks new) (newLargeChunks ne)
-    dxSecondLevelTables <- put 4 (dxSecondLevelTables d) (usedSecondLevelTables old) (usedSecondLevelTables new) (newSecondLevelTables ne)
-    dir <- grow 4 (dxDirectTable d) (bit directTableBits) (bit directTableBits)
-    mapM_ (uncurry (unsafeWrite dir)) dirs
-    dxDirectTable <- unsafeFreezeSTUArray dir
-    let dxUsed = new
-    return FIB{..}
-  where
-    old = dxUsed d
-    new = newUsed ne
-    fits =
-        and
-            [ usedRangeTable16 new <= numElements (dxRangeTable16 d)
-            , usedRangeTable32 new <= numElements (dxRangeTable32 d)
-            , usedRangeTable64 new <= min (numElements (dxRangeTable64Starts d)) (numElements (dxRangeTable64Values d))
-            , usedRangeTable128 new <= min (numElements (dxRangeTable128Starts d) `div` 2) (numElements (dxRangeTable128Values d))
-            , usedLargeChunks new <= numElements (dxLargeChunks d)
-            , usedSecondLevelTables new <= numElements (dxSecondLevelTables d)
-            ]
 
 ----------------------------------------------------------------
 -- Compaction

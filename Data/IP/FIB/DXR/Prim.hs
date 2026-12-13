@@ -8,12 +8,22 @@ module Data.IP.FIB.DXR.Prim (
     searchBelow,
     newU,
     grow,
+    growM,
+    shrinkM,
 ) where
 
 import Control.Monad.ST (ST)
 import Data.Array.Base (STUArray (..), UArray (..))
 import Data.Word
-import GHC.Exts (ByteArray#, Int (..), copyByteArray#, newByteArray#, (*#))
+import GHC.Exts (
+    ByteArray#,
+    Int (..),
+    copyByteArray#,
+    copyMutableByteArray#,
+    newByteArray#,
+    shrinkMutableByteArray#,
+    (*#),
+ )
 import GHC.ST (ST (..))
 
 foreign import ccall unsafe "iproute_dxr_walk"
@@ -71,3 +81,16 @@ grow sz@(I# sz#) (UArray _ _ _ ba) (I# m) n = do
     STUArray l u k mba <- newU sz n
     ST $ \s0 -> case copyByteArray# ba 0# mba 0# (sz# *# m) s0 of
         s1 -> (# s1, STUArray l u k mba #)
+
+-- | 'grow' from a mutable array.
+growM :: Int -> STUArray s Int e -> Int -> Int -> ST s (STUArray s Int e)
+growM sz@(I# sz#) (STUArray _ _ _ src) (I# m) n = do
+    STUArray l u k mba <- newU sz n
+    ST $ \s0 -> case copyMutableByteArray# src 0# mba 0# (sz# *# m) s0 of
+        s1 -> (# s1, STUArray l u k mba #)
+
+-- | Shrinks an array of elements of sz bytes to n elements, in place.
+shrinkM :: Int -> STUArray s Int e -> Int -> ST s (STUArray s Int e)
+shrinkM (I# sz#) (STUArray _ _ _ mba) n@(I# n#) =
+    ST $ \s0 -> case shrinkMutableByteArray# mba (sz# *# n#) s0 of
+        s1 -> (# s1, STUArray 0 (n - 1) n mba #)
