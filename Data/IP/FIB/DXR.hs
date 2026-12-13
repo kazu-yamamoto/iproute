@@ -1,4 +1,6 @@
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE NamedFieldPuns #-}
+{-# LANGUAGE RecordWildCards #-}
 {-# OPTIONS_HADDOCK hide #-}
 
 -- | The current implementation of "Data.IP.FIB",
@@ -326,28 +328,24 @@ fromIPRTableWith :: (FIBKey k, Ord a) => Int -> RIB k a -> FIB k a
 fromIPRTableWith th rt
     | toInteger nvals >= toInteger leafFlag = tooLarge
     | otherwise = runST $ do
-        tip <- unsafeIOToST (newIORef used)
-        vtip <- unsafeIOToST (newIORef nvals)
-        return
-            FIB
-                { dxDirectTable = fromRev (bit directTableBits) dirR
-                , dxSecondLevelTables = fromRev (usedSecondLevelTables used) (newSecondLevelTables ne)
-                , dxLargeChunks = fromRev (usedLargeChunks used) (newLargeChunks ne)
-                , dxRangeTable16 = fromRev (usedRangeTable16 used) (newRangeTable16 ne)
-                , dxRangeTable32 = fromRev (usedRangeTable32 used) (newRangeTable32 ne)
-                , dxRangeTable64Starts = fromRev (usedRangeTable64 used) (newRangeTable64Starts ne)
-                , dxRangeTable64Values = fromRev (usedRangeTable64 used) (newRangeTable64Values ne)
-                , dxRangeTable128Starts = fromRev (2 * usedRangeTable128 used) (newRangeTable128Starts ne)
-                , dxRangeTable128Values = fromRev (usedRangeTable128 used) (newRangeTable128Values ne)
-                , dxUsed = used
-                , dxTip = tip
-                , dxValues = listArray (0, nvals - 1) vs
-                , dxValuesTip = vtip
-                , dxValueIndices = ids
-                , dxLiveSize = total used
-                , dxLiveValues = nvals
-                , dxThreshold = th
-                }
+        dxTip <- unsafeIOToST (newIORef used)
+        dxValuesTip <- unsafeIOToST (newIORef nvals)
+        let dxDirectTable = fromRev (bit directTableBits) dirR
+            dxSecondLevelTables = fromRev (usedSecondLevelTables used) (newSecondLevelTables ne)
+            dxLargeChunks = fromRev (usedLargeChunks used) (newLargeChunks ne)
+            dxRangeTable16 = fromRev (usedRangeTable16 used) (newRangeTable16 ne)
+            dxRangeTable32 = fromRev (usedRangeTable32 used) (newRangeTable32 ne)
+            dxRangeTable64Starts = fromRev (usedRangeTable64 used) (newRangeTable64Starts ne)
+            dxRangeTable64Values = fromRev (usedRangeTable64 used) (newRangeTable64Values ne)
+            dxRangeTable128Starts = fromRev (2 * usedRangeTable128 used) (newRangeTable128Starts ne)
+            dxRangeTable128Values = fromRev (usedRangeTable128 used) (newRangeTable128Values ne)
+            dxUsed = used
+            dxValues = listArray (0, nvals - 1) vs
+            dxValueIndices = ids
+            dxLiveSize = total used
+            dxLiveValues = nvals
+            dxThreshold = th
+        return FIB{..}
   where
     ents = RT.toList rt
     vs = S.toAscList (S.fromList (map snd ents))
@@ -506,41 +504,29 @@ newV n = newArray (0, n - 1) (error "Data.IP.FIB: no value")
 -- fit; otherwise copies the arrays with room.  The direct table is always
 -- copied, since older versions keep theirs.
 commit :: FIB k a -> NewEntries -> [(Int, Word32)] -> FIB k a
-commit d ne dirs = runST $ do
+commit d@FIB{dxValues, dxValuesTip, dxValueIndices, dxLiveSize, dxLiveValues, dxThreshold} ne dirs = runST $ do
     owned <- unsafeIOToST $ atomicModifyIORef' (dxTip d) $ \cur ->
         if cur == old && fits then (new, True) else (cur, False)
-    tip <- if owned then return (dxTip d) else unsafeIOToST (newIORef new)
+    dxTip <- if owned then return (dxTip d) else unsafeIOToST (newIORef new)
     let put sz a m m' xs
             | owned && null xs = return a
             | otherwise = do
                 ma <- if owned then unsafeThawSTUArray a else grow sz a m (m' + m' `div` 2 + 64)
                 zipWithM_ (unsafeWrite ma) [m' - 1, m' - 2 ..] xs
                 unsafeFreezeSTUArray ma
-    r16 <- put 4 (dxRangeTable16 d) (usedRangeTable16 old) (usedRangeTable16 new) (newRangeTable16 ne)
-    r32 <- put 8 (dxRangeTable32 d) (usedRangeTable32 old) (usedRangeTable32 new) (newRangeTable32 ne)
-    s64 <- put 8 (dxRangeTable64Starts d) (usedRangeTable64 old) (usedRangeTable64 new) (newRangeTable64Starts ne)
-    v64 <- put 4 (dxRangeTable64Values d) (usedRangeTable64 old) (usedRangeTable64 new) (newRangeTable64Values ne)
-    s128 <- put 8 (dxRangeTable128Starts d) (2 * usedRangeTable128 old) (2 * usedRangeTable128 new) (newRangeTable128Starts ne)
-    v128 <- put 4 (dxRangeTable128Values d) (usedRangeTable128 old) (usedRangeTable128 new) (newRangeTable128Values ne)
-    big <- put 8 (dxLargeChunks d) (usedLargeChunks old) (usedLargeChunks new) (newLargeChunks ne)
-    l2 <- put 4 (dxSecondLevelTables d) (usedSecondLevelTables old) (usedSecondLevelTables new) (newSecondLevelTables ne)
+    dxRangeTable16 <- put 4 (dxRangeTable16 d) (usedRangeTable16 old) (usedRangeTable16 new) (newRangeTable16 ne)
+    dxRangeTable32 <- put 8 (dxRangeTable32 d) (usedRangeTable32 old) (usedRangeTable32 new) (newRangeTable32 ne)
+    dxRangeTable64Starts <- put 8 (dxRangeTable64Starts d) (usedRangeTable64 old) (usedRangeTable64 new) (newRangeTable64Starts ne)
+    dxRangeTable64Values <- put 4 (dxRangeTable64Values d) (usedRangeTable64 old) (usedRangeTable64 new) (newRangeTable64Values ne)
+    dxRangeTable128Starts <- put 8 (dxRangeTable128Starts d) (2 * usedRangeTable128 old) (2 * usedRangeTable128 new) (newRangeTable128Starts ne)
+    dxRangeTable128Values <- put 4 (dxRangeTable128Values d) (usedRangeTable128 old) (usedRangeTable128 new) (newRangeTable128Values ne)
+    dxLargeChunks <- put 8 (dxLargeChunks d) (usedLargeChunks old) (usedLargeChunks new) (newLargeChunks ne)
+    dxSecondLevelTables <- put 4 (dxSecondLevelTables d) (usedSecondLevelTables old) (usedSecondLevelTables new) (newSecondLevelTables ne)
     dir <- grow 4 (dxDirectTable d) (bit directTableBits) (bit directTableBits)
     mapM_ (uncurry (unsafeWrite dir)) dirs
-    dir' <- unsafeFreezeSTUArray dir
-    return
-        d
-            { dxDirectTable = dir'
-            , dxSecondLevelTables = l2
-            , dxLargeChunks = big
-            , dxRangeTable16 = r16
-            , dxRangeTable32 = r32
-            , dxRangeTable64Starts = s64
-            , dxRangeTable64Values = v64
-            , dxRangeTable128Starts = s128
-            , dxRangeTable128Values = v128
-            , dxUsed = new
-            , dxTip = tip
-            }
+    dxDirectTable <- unsafeFreezeSTUArray dir
+    let dxUsed = new
+    return FIB{..}
   where
     old = dxUsed d
     new = newUsed ne
@@ -569,7 +555,7 @@ needCompact d =
 --   unused values.  Value indices keep their order, so the 16-bit format
 --   still fits.
 compact :: Ord a => FIB k a -> FIB k a
-compact d = runST $ do
+compact d@FIB{dxThreshold} = runST $ do
     let nvals = M.size (dxValueIndices d)
     -- Marks the used values, then numbers them in order.
     marks <- newWord32s nvals
@@ -630,39 +616,25 @@ compact d = runST $ do
                 return (4 `shiftL` 28 .|. fromIntegral (noff `shiftR` secondLevelBits))
     mDir <- newU 4 (bit directTableBits)
     forM_ [0 .. bit directTableBits - 1] $ \i -> cp (unsafeAt (dxDirectTable d) i) >>= unsafeWrite mDir i
-    used <- Used <$> c 0 <*> c 1 <*> c 2 <*> c 3 <*> c 4 <*> c 5
-    tip <- unsafeIOToST (newIORef used)
-    vtip <- unsafeIOToST (newIORef nvals')
+    dxUsed <- Used <$> c 0 <*> c 1 <*> c 2 <*> c 3 <*> c 4 <*> c 5
+    dxTip <- unsafeIOToST (newIORef dxUsed)
+    dxValuesTip <- unsafeIOToST (newIORef nvals')
     usedVals <- filterM (\i -> (/= 0) <$> unsafeRead marks i) [1 .. nvals]
     let vals = [dxValues d ! (i - 1) | i <- usedVals]
-    dir <- unsafeFreezeSTUArray mDir
-    l2 <- unsafeFreezeSTUArray mL2
-    big <- unsafeFreezeSTUArray mBig
-    r16 <- unsafeFreezeSTUArray m16
-    r32 <- unsafeFreezeSTUArray m32
-    s64 <- unsafeFreezeSTUArray ms64
-    v64 <- unsafeFreezeSTUArray mv64
-    s128 <- unsafeFreezeSTUArray ms128
-    v128 <- unsafeFreezeSTUArray mv128
-    return
-        d
-            { dxDirectTable = dir
-            , dxSecondLevelTables = l2
-            , dxLargeChunks = big
-            , dxRangeTable16 = r16
-            , dxRangeTable32 = r32
-            , dxRangeTable64Starts = s64
-            , dxRangeTable64Values = v64
-            , dxRangeTable128Starts = s128
-            , dxRangeTable128Values = v128
-            , dxUsed = used
-            , dxTip = tip
-            , dxValues = listArray (0, nvals' - 1) vals
-            , dxValuesTip = vtip
-            , dxValueIndices = M.fromList (zip vals [1 ..])
-            , dxLiveSize = total used
-            , dxLiveValues = nvals'
-            }
+    dxDirectTable <- unsafeFreezeSTUArray mDir
+    dxSecondLevelTables <- unsafeFreezeSTUArray mL2
+    dxLargeChunks <- unsafeFreezeSTUArray mBig
+    dxRangeTable16 <- unsafeFreezeSTUArray m16
+    dxRangeTable32 <- unsafeFreezeSTUArray m32
+    dxRangeTable64Starts <- unsafeFreezeSTUArray ms64
+    dxRangeTable64Values <- unsafeFreezeSTUArray mv64
+    dxRangeTable128Starts <- unsafeFreezeSTUArray ms128
+    dxRangeTable128Values <- unsafeFreezeSTUArray mv128
+    let dxValues = listArray (0, nvals' - 1) vals
+        dxValueIndices = M.fromList (zip vals [1 ..])
+        dxLiveSize = total dxUsed
+        dxLiveValues = nvals'
+    return FIB{..}
   where
     old = dxUsed d
 
