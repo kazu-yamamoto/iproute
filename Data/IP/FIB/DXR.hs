@@ -283,24 +283,24 @@ entry th nvals dep (Ranges rs@((lo, cur) : rest)) ne
         0 ->
             ne
                 { newUsed = u0{usedRangeTable16 = base + n}
-                , newRangeTable16 = reverse [fromInteger (start 16 p) `shiftL` 16 .|. v | (p, v) <- rs] ++ newRangeTable16 ne
+                , newRangeTable16 = pushAll (\(p, v) -> fromInteger (start 16 p) `shiftL` 16 .|. v) rs (newRangeTable16 ne)
                 }
         1 ->
             ne
                 { newUsed = u0{usedRangeTable32 = base + n}
-                , newRangeTable32 = reverse [fromInteger (start 32 p) `shiftL` 32 .|. fromIntegral v | (p, v) <- rs] ++ newRangeTable32 ne
+                , newRangeTable32 = pushAll (\(p, v) -> fromInteger (start 32 p) `shiftL` 32 .|. fromIntegral v) rs (newRangeTable32 ne)
                 }
         2 ->
             ne
                 { newUsed = u0{usedRangeTable64 = base + n}
-                , newRangeTable64Starts = reverse [fromInteger (start 64 p) | (p, _) <- rs] ++ newRangeTable64Starts ne
-                , newRangeTable64Values = reverse (map snd rs) ++ newRangeTable64Values ne
+                , newRangeTable64Starts = pushAll (fromInteger . start 64 . fst) rs (newRangeTable64Starts ne)
+                , newRangeTable64Values = pushAll snd rs (newRangeTable64Values ne)
                 }
         _ ->
             ne
                 { newUsed = u0{usedRangeTable128 = base + n}
-                , newRangeTable128Starts = reverse (concat [[fromInteger (p `shiftR` 64), fromInteger (p .&. m64)] | (p, _) <- rs]) ++ newRangeTable128Starts ne
-                , newRangeTable128Values = reverse (map snd rs) ++ newRangeTable128Values ne
+                , newRangeTable128Starts = L.foldl' (\a (p, _) -> fromInteger (p .&. m64) : fromInteger (p `shiftR` 64) : a) (newRangeTable128Starts ne) rs
+                , newRangeTable128Values = pushAll snd rs (newRangeTable128Values ne)
                 }
 entry _ _ _ (Ranges []) _ = error "Data.IP.FIB.entry"
 
@@ -364,7 +364,11 @@ keyOf a = toInteger (keyHi a) `shiftL` 64 .|. toInteger (keyLo a)
 
 -- An array of the n elements in reverse.
 fromRev :: A.IArray UArray e => Int -> [e] -> UArray Int e
-fromRev n xs = A.listArray (0, n - 1) (reverse xs)
+fromRev n xs = A.unsafeArray (0, n - 1) (zip [n - 1, n - 2 ..] xs)
+
+-- Pushes the images of xs onto a list in reverse.
+pushAll :: (a -> b) -> [a] -> [b] -> [b]
+pushAll f xs acc = L.foldl' (\a x -> f x : a) acc xs
 
 ----------------------------------------------------------------
 -- Updates
@@ -385,7 +389,7 @@ fromRev n xs = A.listArray (0, n - 1) (reverse xs)
 --   table, and the values when new ones appear, so a batch of changes is
 --   cheaper in one call than in many.
 update :: (FIBKey k, Ord a) => RIB k a -> [AddrRange k] -> FIB k a -> FIB k a
-update rt ps d0 = commit d ne (zip (map fst cps) es)
+update rt ps d0 = commit d ne dirs
   where
     d1 = if needCompact d0 then compact d0 else d0
     d = intern d1
@@ -424,9 +428,8 @@ update rt ps d0 = commit d ne (zip (map fst cps) es)
                 ]
     step (acc, x) (c, qs) =
         let (en, x') = go directTableBits (unsafeAt (dxDirectTable d) c) (toInteger c `shiftL` sh0) qs x
-         in (en : acc, x')
-    (esR, ne) = L.foldl' step ([], noNewEntries (dxUsed d)) cps
-    es = reverse esR
+         in ((c, en) : acc, x')
+    (dirs, ne) = L.foldl' step ([], noNewEntries (dxUsed d)) cps
     -- Descends into a second-level table while every prefix fits in one of
     -- its subchunks, copying the table; otherwise rebuilds the chunk.
     go dep en lo qs ne1
@@ -439,14 +442,15 @@ update rt ps d0 = commit d ne (zip (map fst cps) es)
                     let (en', x') = go (dep + secondLevelBits) (unsafeAt (dxSecondLevelTables d) (off + i)) (lo + toInteger i `shiftL` shd) gs x
                      in (M.insert i en' acc, x')
                 (subs, ne2) = L.foldl' child (M.empty, ne1) (M.toAscList groups)
-                blk = [M.findWithDefault (unsafeAt (dxSecondLevelTables d) (off + j)) j subs | j <- [0 .. bit secondLevelBits - 1]]
+                -- In reverse, like the other new entries.
+                blkR = [M.findWithDefault (unsafeAt (dxSecondLevelTables d) (off + j)) j subs | j <- [bit secondLevelBits - 1, bit secondLevelBits - 2 .. 0]]
                 u = newUsed ne2
                 nblk = usedSecondLevelTables u `shiftR` secondLevelBits
              in if nblk >= bit 28
                     then tooLarge
                     else
                         ( 4 `shiftL` 28 .|. fromIntegral nblk
-                        , ne2{newSecondLevelTables = reverse blk ++ newSecondLevelTables ne2, newUsed = u{usedSecondLevelTables = usedSecondLevelTables u + bit secondLevelBits}}
+                        , ne2{newSecondLevelTables = blkR ++ newSecondLevelTables ne2, newUsed = u{usedSecondLevelTables = usedSecondLevelTables u + bit secondLevelBits}}
                         )
         | otherwise = entry th nvals dep (rebuild dep lo) ne1
     -- The chunk of dep bits at lo, from the table.
@@ -510,7 +514,7 @@ commit d ne dirs = runST $ do
             | owned && null xs = return a
             | otherwise = do
                 ma <- if owned then unsafeThawSTUArray a else grow sz a m (m' + m' `div` 2 + 64)
-                zipWithM_ (unsafeWrite ma) [m ..] (reverse xs)
+                zipWithM_ (unsafeWrite ma) [m' - 1, m' - 2 ..] xs
                 unsafeFreezeSTUArray ma
     r16 <- put 4 (dxRangeTable16 d) (usedRangeTable16 old) (usedRangeTable16 new) (newRangeTable16 ne)
     r32 <- put 8 (dxRangeTable32 d) (usedRangeTable32 old) (usedRangeTable32 new) (newRangeTable32 ne)
