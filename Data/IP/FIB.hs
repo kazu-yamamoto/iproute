@@ -6,6 +6,9 @@
 -- from it for lookups.  Compared with the t'RIB', lookups are
 -- much faster and the table is much smaller, and it puts little load on
 -- the garbage collector since it is made of a few unboxed arrays.
+-- It has a fixed cost, though: a direct table of 64K entries (256 KB),
+-- however few the routes are.  For a few routes, an access list for
+-- instance, a t'RIB' is much smaller and fast enough.
 --
 -- The current implementation is
 -- <https://doi.org/10.1145/2378956.2378961 DXR> (Zec, Rizzo and Mikuc,
