@@ -381,7 +381,7 @@ fromRev n xs = A.listArray (0, n - 1) (reverse xs)
 ----------------------------------------------------------------
 -- Updates
 
--- | A low-level update, on which t'Data.IP.FIB.Table' is built.  Use
+-- | A low-level update, on which t'Data.IP.FIB.WithRIB' is built.  Use
 --   'Data.IP.FIB.insert', 'Data.IP.FIB.delete' and
 --   'Data.IP.FIB.applyChanges' instead, unless you keep the t'RIB' yourself.
 --

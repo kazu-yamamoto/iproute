@@ -26,10 +26,10 @@
 -- Equal values are shared in the table, so the fewer distinct values there
 -- are (say, next hops), the smaller it gets.
 --
--- When routes change, a t'Table' keeps the RIB and the FIB together and
+-- When routes change, a t'WithRIB' keeps the RIB and the FIB together and
 -- rebuilds only the part of the FIB that the change affects:
 --
--- >>> let t0 = fromRIB (RT.fromList [("10.0.0.0/8", 'a')]) :: Table IPv4 Char
+-- >>> let t0 = fromRIB (RT.fromList [("10.0.0.0/8", 'a')]) :: WithRIB IPv4 Char
 -- >>> let t1 = insert "10.1.0.0/16" 'b' t0
 -- >>> lookup "10.1.2.3" (fib t1)
 -- Just 'b'
@@ -50,7 +50,7 @@ module Data.IP.FIB (
     lookup,
 
     -- * RIB and FIB
-    Table,
+    WithRIB,
     fromRIB,
     rib,
     fib,
@@ -80,33 +80,33 @@ import qualified Data.IP.RouteTable.Internal as RT
 --
 --   Updating a t'FIB' needs the new t'RIB' and every prefix that changed
 --   ('update'), and a mistake there silently gives a wrong t'FIB'.  A
---   t'Table' keeps the two in step instead: change it only with 'insert',
+--   t'WithRIB' keeps the two in step instead: change it only with 'insert',
 --   'delete' and 'applyChanges', and look up in 'fib'.  Its API does not
 --   depend on how the t'FIB' is implemented.
-data Table k a = Table
+data WithRIB k a = WithRIB
     { rib :: RIB k a
     -- ^ The routes.
     , fib :: FIB k a
     -- ^ The table for lookups.
     }
 
--- | Building a t'Table' from a t'RIB'.
-fromRIB :: (FIBKey k, Ord a) => RIB k a -> Table k a
-fromRIB r = Table r (fromIPRTable r)
+-- | Building a t'WithRIB' from a t'RIB'.
+fromRIB :: (FIBKey k, Ord a) => RIB k a -> WithRIB k a
+fromRIB r = WithRIB r (fromIPRTable r)
 
 -- | Inserting a route, updating only the part of the t'FIB' it affects.
-insert :: (FIBKey k, Ord a) => AddrRange k -> a -> Table k a -> Table k a
-insert k v (Table r f) = Table r' (update r' [k] f)
+insert :: (FIBKey k, Ord a) => AddrRange k -> a -> WithRIB k a -> WithRIB k a
+insert k v (WithRIB r f) = WithRIB r' (update r' [k] f)
   where
     r' = RT.insert k v r
 
 -- | Deleting a route, updating only the part of the t'FIB' it affects.
-delete :: (FIBKey k, Ord a) => AddrRange k -> Table k a -> Table k a
-delete k (Table r f) = Table r' (update r' [k] f)
+delete :: (FIBKey k, Ord a) => AddrRange k -> WithRIB k a -> WithRIB k a
+delete k (WithRIB r f) = WithRIB r' (update r' [k] f)
   where
     r' = RT.delete k r
 
--- | A change to a t'Table'.
+-- | A change to a t'WithRIB'.
 data Change k a
     = -- | Inserting a route, replacing the value of the same prefix.
       Insert (AddrRange k) a
@@ -127,8 +127,8 @@ data Change k a
 --   single new t'FIB', so lookups never see the changes half applied (a
 --   route replaced by more specific ones, say), and the new values are
 --   registered at once.
-applyChanges :: (FIBKey k, Ord a) => [Change k a] -> Table k a -> Table k a
-applyChanges cs (Table r f) = Table r' (update r' (map key cs) f)
+applyChanges :: (FIBKey k, Ord a) => [Change k a] -> WithRIB k a -> WithRIB k a
+applyChanges cs (WithRIB r f) = WithRIB r' (update r' (map key cs) f)
   where
     r' = L.foldl' apply r cs
     apply t (Insert k v) = RT.insert k v t

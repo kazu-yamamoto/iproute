@@ -276,7 +276,7 @@ spec = do
             M.size (dxIds d1) `shouldBe` 200
             M.size (dxIds d2) `shouldBe` 100
             map (`FIB.lookup` d2) qs `shouldBe` map Just [1000 .. 1099]
-    describe "Table" $ modifyMaxSuccess (const 100) $ do
+    describe "WithRIB" $ modifyMaxSuccess (const 100) $ do
         prop "applyChanges agrees with the changes one by one" $
             forAll (genTable 32 v4) $ \rs ->
                 forAll (genOps 32 v4 rs) $ \ops ->
