@@ -580,10 +580,11 @@ newV n = newArray (0, n - 1) (error "Data.IP.FIB: no value")
 ----------------------------------------------------------------
 -- Compaction
 
--- Compacts when garbage outgrows live data.
+-- Compacts when garbage outgrows live data and a fixed allowance of
+-- about a million entries, so that small tables do not compact often.
 needCompact :: FIB k a -> Bool
 needCompact d =
-    total (dxUsed d) > 2 * dxLiveSize d + 4096
+    total (dxUsed d) > 2 * dxLiveSize d + bit 20
         || M.size (dxValueIndices d) > 2 * dxLiveValues d + 1024
         || usedLargeChunks (dxUsed d) >= bit 27
         || usedSecondLevelTables (dxUsed d) `shiftR` secondLevelBits >= bit 27

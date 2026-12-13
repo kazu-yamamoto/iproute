@@ -295,6 +295,15 @@ spec = do
             M.size (dxValueIndices d1) `shouldBe` 200
             M.size (dxValueIndices d2) `shouldBe` 100
             map (`FIB.lookup` d2) qs `shouldBe` map Just [1000 .. 1099]
+        it "compacts during updates when unused values pile up" $ do
+            let t0 = FIB.withRIB (RT.fromList [("10.0.0.0/8", 0), ("10.1.0.0/16", 1)]) :: FIB.WithRIB IPv4 Int
+                ts = scanl (\t v -> FIB.insert "10.1.0.0/16" v t) t0 [2 .. 3000]
+                sizes = map (M.size . dxValueIndices . FIB.fib) ts
+                t = last ts
+            -- The values are renumbered at times instead of piling up.
+            maximum sizes `shouldSatisfy` (< 1100)
+            M.size (dxValueIndices (FIB.fib t)) `shouldSatisfy` (< 1100)
+            map (`FIB.lookup` FIB.fib t) ["10.0.0.1", "10.1.0.1"] `shouldBe` [Just 0, Just 3000]
     describe "WithRIB" $ modifyMaxSuccess (const 100) $ do
         prop "applyChanges agrees with the changes one by one" $
             forAll (genTable 32 v4) $ \rs ->
