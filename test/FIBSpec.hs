@@ -241,6 +241,13 @@ spec = do
             -- The old version keeps its own table.
             dxDir d0 ! 0x2001 `shouldNotBe` dxDir d1 ! 0x2001
             uL2 (dxUsed d0) `shouldSatisfy` (> 0)
+        it "updates several parts of one second-level table at once" $ do
+            let rt0 = RT.fromList [("2001:db8::/32", 1), ("2001:db8:1::/48", 2), ("2001:db8:2::/48", 3)] :: RT.IPRTable IPv6 Int
+                ks = ["2001:db8:1:2::/64", "2001:db8:2:3::/64", "2001:db8:1:2::/64"]
+                rt1 = RT.insert "2001:db8:2:3::/64" 5 (RT.insert "2001:db8:1:2::/64" 4 rt0)
+                d1 = FIB.update rt1 ks (fromIPRTableWith 2 rt0)
+                qs = ["2001:db8::1", "2001:db8:1::1", "2001:db8:1:2::1", "2001:db8:2::1", "2001:db8:2:3::1"]
+            map (`FIB.lookup` d1) qs `shouldBe` [Just 1, Just 2, Just 4, Just 3, Just 5]
     describe "compact" $ do
         it "drops unused values and keeps lookups" $ do
             let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral i :: Int) | i <- [0 .. 99]]

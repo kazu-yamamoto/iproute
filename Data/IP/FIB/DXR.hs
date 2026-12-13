@@ -376,54 +376,68 @@ fromRev n xs = A.listArray (0, n - 1) (reverse xs)
 ----------------------------------------------------------------
 -- Updates
 
--- | Updating a t'FIB' after its table has changed only at the given
---   prefixes: the chunks they affect are rebuilt from the new table.
---   Older versions stay valid; updating the newest one is cheaper, since it
---   appends to the arrays it shares with them, while an older one copies
---   them.
+-- | Updating a t'FIB' after its t'RIB' has changed only at the given
+--   prefixes.  The parts of the t'FIB' that the prefixes cover are rebuilt
+--   from the new t'RIB', all in one new version.
+--
+--   Older versions stay valid, sharing the arrays with the new one.
+--   Updating the newest version appends to the shared arrays in place;
+--   updating an older one copies them.  Each call also copies the direct
+--   table, and the values when new ones appear, so a batch of changes is
+--   cheaper in one call than in many.
 update :: (FIBKey k, Ord a) => RIB k a -> [AddrRange k] -> FIB k a -> FIB k a
-update rt ps d0 = L.foldl' (\x p -> updateOne rt p x) (intern d1) ps
+update rt ps d0 = commit d bd (zip (map fst cps) es)
   where
     d1 = if needCompact d0 then compact d0 else d0
+    d = intern d1
     -- Values of the changed prefixes may be new; the others are known.
-    intern d = case [v | p <- ps, Just v <- [RT.lookup p rt], M.notMember v (dxIds d)] of
-        [] -> d
+    intern x = case [v | p <- ps, Just v <- [RT.lookup p rt], M.notMember v (dxIds x)] of
+        [] -> x
         new ->
             let new' = S.toList (S.fromList new)
-                n = M.size (dxIds d)
+                n = M.size (dxIds x)
                 n' = n + length new'
              in if toInteger n' >= toInteger leafFlag
                     then tooLarge
                     else
-                        d
-                            { dxIds = M.union (dxIds d) (M.fromDistinctAscList (zip new' [fromIntegral n + 1 ..]))
-                            , dxValues = listArray (0, n' - 1) (elems (dxValues d) ++ new')
+                        x
+                            { dxIds = M.union (dxIds x) (M.fromDistinctAscList (zip new' [fromIntegral n + 1 ..]))
+                            , dxValues = listArray (0, n' - 1) (elems (dxValues x) ++ new')
                             }
-
-updateOne :: (FIBKey k, Ord a) => RIB k a -> AddrRange k -> FIB k a -> FIB k a
-updateOne rt p d = commit d bd (zip cs es)
-  where
     th = dxThreshold d
     ids = dxIds d
     nvals = M.size ids
-    s = keyOf (addr p)
-    e = s + bit (128 - mlen p) - 1
     sh0 = 128 - dirBits
-    cs = [fromInteger (s `shiftR` sh0) .. fromInteger (e `shiftR` sh0)]
-    step (acc, x) c =
-        let (en, x') = go dirBits (unsafeAt (dxDir d) c) (toInteger c `shiftL` sh0) x
+    -- Each prefix as its first key, last key and length.
+    span' q = let k = keyOf (addr q) in (k, k + bit (128 - mlen q) - 1, mlen q)
+    -- The chunks of the direct table, each with the prefixes in it.
+    cps =
+        M.toAscList $
+            M.fromListWith
+                (++)
+                [ (c, [q])
+                | q <- map span' ps
+                , let (s, e, _) = q
+                , c <- [fromInteger (s `shiftR` sh0) .. fromInteger (e `shiftR` sh0)]
+                ]
+    step (acc, x) (c, qs) =
+        let (en, x') = go dirBits (unsafeAt (dxDir d) c) (toInteger c `shiftL` sh0) qs x
          in (en : acc, x')
-    (esR, bd) = L.foldl' step ([], emptyB (dxUsed d)) cs
+    (esR, bd) = L.foldl' step ([], emptyB (dxUsed d)) cps
     es = reverse esR
-    -- Descends into the subchunk containing the prefix while it fits in
-    -- one, copying the second-level tables on the way.
-    go dep en lo bd1
-        | en `shiftR` 28 == 4 && mlen p >= dep + stepBits =
+    -- Descends into a second-level table while every prefix fits in one of
+    -- its subchunks, copying the table; otherwise rebuilds the chunk.
+    go dep en lo qs bd1
+        | en `shiftR` 28 == 4 && all (\(_, _, m) -> m >= dep + stepBits) qs =
             let off = fromIntegral (en .&. 0x0fffffff) `shiftL` stepBits
                 shd = 128 - dep - stepBits
-                i = fromInteger ((s `shiftR` shd) .&. (bit stepBits - 1))
-                (sub, bd2) = go (dep + stepBits) (unsafeAt (dxL2 d) (off + i)) (lo + toInteger i `shiftL` shd) bd1
-                blk = [if j == i then sub else unsafeAt (dxL2 d) (off + j) | j <- [0 .. bit stepBits - 1]]
+                sub (s, _, _) = fromInteger ((s `shiftR` shd) .&. (bit stepBits - 1)) :: Int
+                groups = M.fromListWith (++) [(sub q, [q]) | q <- qs]
+                child (acc, x) (i, gs) =
+                    let (en', x') = go (dep + stepBits) (unsafeAt (dxL2 d) (off + i)) (lo + toInteger i `shiftL` shd) gs x
+                     in (M.insert i en' acc, x')
+                (subs, bd2) = L.foldl' child (M.empty, bd1) (M.toAscList groups)
+                blk = [M.findWithDefault (unsafeAt (dxL2 d) (off + j)) j subs | j <- [0 .. bit stepBits - 1]]
                 u = bUsed bd2
                 nblk = uL2 u `shiftR` stepBits
              in if nblk >= bit 28
@@ -453,7 +467,8 @@ updateOne rt p d = commit d bd (zip cs es)
                 _ -> error "Data.IP.FIB.rebuild"
 
 -- Appends the new entries in place when d is the newest version and they
--- fit; otherwise copies the arrays with room.  The direct table is copied.
+-- fit; otherwise copies the arrays with room.  The direct table is always
+-- copied, since older versions keep theirs.
 commit :: FIB k a -> B -> [(Int, Word32)] -> FIB k a
 commit d bd dirs = runST $ do
     owned <- unsafeIOToST $ atomicModifyIORef' (dxTip d) $ \cur ->
