@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/iproute.svg" alt="iproute" height="160">
+</p>
+
 ![GitHub Actions status](https://github.com/kazu-yamamoto/iproute/workflows/Haskell%20CI/badge.svg)
 
 # Haskell library for IP addresses and IP routing tables
