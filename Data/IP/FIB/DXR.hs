@@ -381,9 +381,15 @@ fromRev n xs = A.listArray (0, n - 1) (reverse xs)
 ----------------------------------------------------------------
 -- Updates
 
--- | Updating a t'FIB' after its t'RIB' has changed only at the given
---   prefixes.  The parts of the t'FIB' that the prefixes cover are rebuilt
---   from the new t'RIB', all in one new version.
+-- | A low-level update, on which t'Data.IP.FIB.Table' is built.  Use
+--   'Data.IP.FIB.insert', 'Data.IP.FIB.delete' and
+--   'Data.IP.FIB.applyChanges' instead, unless you keep the t'RIB' yourself.
+--
+--   Given the t'RIB' after a change, every prefix that the change touched,
+--   and the t'FIB' of the t'RIB' before it, this rebuilds the parts of the
+--   t'FIB' that the prefixes cover, all in one new version.  Nothing checks
+--   these: a prefix left out, or another t'RIB', silently gives a wrong
+--   t'FIB'.  The type of this function may change with the implementation.
 --
 --   Older versions stay valid, sharing the arrays with the new one.
 --   Updating the newest version appends to the shared arrays in place;

@@ -59,7 +59,7 @@ module Data.IP.FIB (
     Change (..),
     applyChanges,
 
-    -- * Updating a FIB directly
+    -- * Low-level update
     update,
 ) where
 
@@ -76,7 +76,13 @@ import qualified Data.IP.RouteTable.Internal as RT
 -- >>> import qualified Data.IP.RouteTable as RT
 -- >>> import Prelude hiding (lookup)
 
--- | A t'RIB' together with a t'FIB' built from it, updated together.
+-- | A t'RIB' together with a t'FIB' built from it.
+--
+--   Updating a t'FIB' needs the new t'RIB' and every prefix that changed
+--   ('update'), and a mistake there silently gives a wrong t'FIB'.  A
+--   t'Table' keeps the two in step instead: change it only with 'insert',
+--   'delete' and 'applyChanges', and look up in 'fib'.  Its API does not
+--   depend on how the t'FIB' is implemented.
 data Table k a = Table
     { rib :: RIB k a
     -- ^ The routes.
