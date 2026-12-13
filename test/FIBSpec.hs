@@ -2,6 +2,7 @@
 
 module FIBSpec where
 
+import Control.Exception (evaluate)
 import Control.Monad
 import Data.Bits
 import Data.Foldable (toList)
@@ -9,12 +10,13 @@ import Data.IP
 import qualified Data.IP.RouteTable as RT
 import Data.IP.FIB (FIB)
 import qualified Data.IP.FIB as FIB
+import qualified Data.Map.Strict as M
 import Data.IP.FIB.DXR (
     compact,
     dxDir,
     Used (..),
     dxUsed,
-    dxValues,
+    dxIds,
     fromIPRTableWith,
  )
 import Data.Array.Unboxed ((!))
@@ -248,6 +250,21 @@ spec = do
                 d1 = FIB.update rt1 ks (fromIPRTableWith 2 rt0)
                 qs = ["2001:db8::1", "2001:db8:1::1", "2001:db8:1:2::1", "2001:db8:2::1", "2001:db8:2:3::1"]
             map (`FIB.lookup` d1) qs `shouldBe` [Just 1, Just 2, Just 4, Just 3, Just 5]
+        it "appends new values without disturbing other versions" $ do
+            let rt0 = RT.fromList [("10.0.0.0/8", 1), ("10.1.0.0/16", 2)] :: RT.IPRTable IPv4 Int
+                rt1 = RT.insert "10.4.0.0/16" 5 rt0
+                rt2 = RT.insert "10.2.0.0/16" 3 rt1
+                rt3 = RT.insert "10.3.0.0/16" 4 rt1
+                -- d1 has room for values; d2 appends in place, d3 copies.
+                d1 = FIB.update rt1 ["10.4.0.0/16"] (FIB.fromIPRTable rt0)
+                d2 = FIB.update rt2 ["10.2.0.0/16"] d1
+                d3 = FIB.update rt3 ["10.3.0.0/16"] d1
+                qs = ["10.0.0.1", "10.1.0.1", "10.2.0.1", "10.3.0.1", "10.4.0.1"]
+            -- All are built before any is looked up.
+            mapM_ evaluate [d1, d2, d3]
+            map (`FIB.lookup` d1) qs `shouldBe` [Just 1, Just 2, Just 1, Just 1, Just 5]
+            map (`FIB.lookup` d2) qs `shouldBe` [Just 1, Just 2, Just 3, Just 1, Just 5]
+            map (`FIB.lookup` d3) qs `shouldBe` [Just 1, Just 2, Just 1, Just 4, Just 5]
     describe "compact" $ do
         it "drops unused values and keeps lookups" $ do
             let rs = [(makeAddrRange (v4 (0x0a000000 + i * 256)) 24, fromIntegral i :: Int) | i <- [0 .. 99]]
@@ -256,8 +273,8 @@ spec = do
                 d1 = FIB.update rt1 (map fst rs) (FIB.fromIPRTable rt0)
                 d2 = compact d1
                 qs = [v4 (0x0a000000 + i * 256 + 1) | i <- [0 .. 99]]
-            length (toList (dxValues d1)) `shouldBe` 200
-            length (toList (dxValues d2)) `shouldBe` 100
+            M.size (dxIds d1) `shouldBe` 200
+            M.size (dxIds d2) `shouldBe` 100
             map (`FIB.lookup` d2) qs `shouldBe` map Just [1000 .. 1099]
     describe "Table" $ modifyMaxSuccess (const 100) $ do
         prop "applyChanges agrees with the changes one by one" $

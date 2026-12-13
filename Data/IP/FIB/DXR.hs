@@ -16,7 +16,7 @@ module Data.IP.FIB.DXR where
 import Control.Monad (filterM, forM_, when, zipWithM_)
 import Control.Monad.ST (ST, runST)
 import Control.Monad.ST.Unsafe (unsafeIOToST)
-import Data.Array (Array, elems, listArray, (!))
+import Data.Array (Array, listArray, (!))
 import Data.Array.Base (
     STUArray (..),
     UArray (..),
@@ -28,7 +28,8 @@ import Data.Array.Base (
     unsafeWrite,
  )
 import qualified Data.Array.Base as A
-import Data.Array.ST (newArray)
+import Data.Array.ST (STArray, newArray)
+import Data.Array.Unsafe (unsafeFreeze, unsafeThaw)
 import Data.Bits
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.List as L
@@ -105,7 +106,9 @@ data FIB k a = FIB
     -- ^ The used part of the newest t'FIB' sharing the arrays: only it may
     --   append to them, since the others do not look beyond theirs
     , dxValues :: Array Int a
-    -- ^ Distinct values
+    -- ^ Distinct values, as many as dxIds; the rest is room for appending
+    , dxValTip :: IORef Int
+    -- ^ The number of values of the newest t'FIB' sharing dxValues
     , dxIds :: M.Map a Word32
     -- ^ Value to its index + 1
     , dxLive :: Int
@@ -336,6 +339,7 @@ fromIPRTableWith th rt
     | toInteger nvals >= toInteger leafFlag = tooLarge
     | otherwise = runST $ do
         tip <- unsafeIOToST (newIORef used)
+        vtip <- unsafeIOToST (newIORef nvals)
         return
             FIB
                 { dxDir = fromRev (bit dirBits) dirR
@@ -350,6 +354,7 @@ fromIPRTableWith th rt
                 , dxUsed = used
                 , dxTip = tip
                 , dxValues = listArray (0, nvals - 1) vs
+                , dxValTip = vtip
                 , dxIds = ids
                 , dxLive = total used
                 , dxLiveValues = nvals
@@ -397,12 +402,14 @@ update rt ps d0 = commit d bd (zip (map fst cps) es)
             let new' = S.toList (S.fromList new)
                 n = M.size (dxIds x)
                 n' = n + length new'
+                (vs, vtip) = appendValues x n new'
              in if toInteger n' >= toInteger leafFlag
                     then tooLarge
                     else
                         x
                             { dxIds = M.union (dxIds x) (M.fromDistinctAscList (zip new' [fromIntegral n + 1 ..]))
-                            , dxValues = listArray (0, n' - 1) (elems (dxValues x) ++ new')
+                            , dxValues = vs
+                            , dxValTip = vtip
                             }
     th = dxThreshold d
     ids = dxIds d
@@ -465,6 +472,36 @@ update rt ps d0 = commit d bd (zip (map fst cps) es)
          in case chunksIn lo sh 1 0 pts' of
                 [c] -> c
                 _ -> error "Data.IP.FIB.rebuild"
+
+-- Appends values after the n of d, in place when d is the newest version
+-- and they fit, like commit; otherwise copies them with room.
+appendValues :: FIB k a -> Int -> [a] -> (Array Int a, IORef Int)
+appendValues d n new = runST $ do
+    let old = dxValues d
+        n' = n + length new
+        cap = numElements old
+    owned <- unsafeIOToST $ atomicModifyIORef' (dxValTip d) $ \cur ->
+        if cur == n && n' <= cap then (n', True) else (cur, False)
+    if owned
+        then do
+            ma <- thawV old
+            zipWithM_ (A.unsafeWrite ma) [n ..] new
+            vs <- unsafeFreeze ma
+            return (vs, dxValTip d)
+        else do
+            let cap' = n' + n' `div` 2 + 64
+            ma <- newV cap'
+            forM_ [0 .. n - 1] $ \i -> A.unsafeWrite ma i (unsafeAt old i)
+            zipWithM_ (A.unsafeWrite ma) [n ..] new
+            vs <- unsafeFreeze ma
+            tip <- unsafeIOToST (newIORef n')
+            return (vs, tip)
+
+thawV :: Array Int a -> ST s (STArray s Int a)
+thawV = unsafeThaw
+
+newV :: Int -> ST s (STArray s Int a)
+newV n = newArray (0, n - 1) (error "Data.IP.FIB: no value")
 
 -- Appends the new entries in place when d is the newest version and they
 -- fit; otherwise copies the arrays with room.  The direct table is always
@@ -596,6 +633,7 @@ compact d = runST $ do
     forM_ [0 .. bit dirBits - 1] $ \i -> cp (unsafeAt (dxDir d) i) >>= unsafeWrite mDir i
     used <- Used <$> c 0 <*> c 1 <*> c 2 <*> c 3 <*> c 4 <*> c 5
     tip <- unsafeIOToST (newIORef used)
+    vtip <- unsafeIOToST (newIORef nvals')
     usedVals <- filterM (\i -> (/= 0) <$> unsafeRead marks i) [1 .. nvals]
     let vals = [dxValues d ! (i - 1) | i <- usedVals]
     dir <- unsafeFreezeSTUArray mDir
@@ -621,6 +659,7 @@ compact d = runST $ do
             , dxUsed = used
             , dxTip = tip
             , dxValues = listArray (0, nvals' - 1) vals
+            , dxValTip = vtip
             , dxIds = M.fromList (zip vals [1 ..])
             , dxLive = total used
             , dxLiveValues = nvals'

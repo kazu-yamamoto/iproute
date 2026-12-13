@@ -77,6 +77,7 @@ test-suite spec
         appar,
         array,
         bytestring,
+        containers,
         network,
         safe,
         iproute
