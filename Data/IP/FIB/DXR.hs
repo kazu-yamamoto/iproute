@@ -1,6 +1,5 @@
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE NoStrict #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 {-# OPTIONS_HADDOCK hide #-}
@@ -10,8 +9,6 @@
 --   construction, updates and compaction.  Exposed only for the tests;
 --   not a stable API.
 module Data.IP.FIB.DXR where
-
--- NoStrict: many bindings below are only valid in some branches.
 
 import Control.Monad (filterM, forM_, when, zipWithM_)
 import Control.Monad.ST (ST, runST)
@@ -292,7 +289,8 @@ entry th nvals dep (Ranges rs@((lo, cur) : rest)) bd
     sh = 128 - dep
     start w p = (p `shiftR` (sh - w)) .&. (bit w - 1)
     m64 = bit 64 - 1
-    bd' = case f of
+    -- Lazy: not needed for a second-level table.
+    ~bd' = case f of
         0 ->
             bd
                 { bUsed = u0{usedRangeTable16 = base + n}
@@ -409,7 +407,8 @@ update rt ps d0 = commit d bd (zip (map fst cps) es)
             let new' = S.toList (S.fromList new)
                 n = M.size (dxValueIndices x)
                 n' = n + length new'
-                (vs, vtip) = appendValues x n new'
+                -- Lazy: claims the values only when they fit.
+                ~(vs, vtip) = appendValues x n new'
              in if toInteger n' >= toInteger leafFlag
                     then tooLarge
                     else
