@@ -30,22 +30,22 @@ IPv4 (1,176,547 routes):
 | | Radish (RIB) | DXR (FIB) | Poptrie |
 |---|---|---|---|
 | Memory | 33.6 MB | 2.28 MB | 4.86 MB |
-| Build | – | 0.41 s | 0.39 s |
+| Build | – | 0.17 s | 0.39 s |
 | Lookup (random addresses) | 276 ns | 14.2 ns | 12.0 ns |
-| Lookup (addresses in routes) | 852 ns | 17.4 ns | 10.1 ns |
-| Update (median) | 0.001 ms | 0.028 ms | 0.027 ms |
-| Update (max) | 0.016 ms | 0.71 ms | – |
+| Lookup (addresses in routes) | 852 ns | 17.6 ns | 10.1 ns |
+| Update (median) | 0.001 ms | 0.017 ms | 0.027 ms |
+| Update (max) | 0.016 ms | 0.49 ms | – |
 
 IPv6 (274,083 routes):
 
 | | Radish (RIB) | DXR (FIB) | Poptrie |
 |---|---|---|---|
 | Memory | 14.5 MB | 1.40 MB | 4.39 MB |
-| Build | – | 0.11 s | 0.13 s |
-| Lookup (random addresses) | 29.6 ns | 3.6 ns | 3.1 ns |
-| Lookup (addresses in routes) | 538 ns | 23.1 ns | 25.7 ns |
-| Update (median) | 0.001 ms | 0.036 ms | 0.025 ms |
-| Update (max) | 0.008 ms | 2.8 ms | – |
+| Build | – | 0.05 s | 0.13 s |
+| Lookup (random addresses) | 29.6 ns | 3.5 ns | 3.1 ns |
+| Lookup (addresses in routes) | 538 ns | 23.9 ns | 25.7 ns |
+| Update (median) | 0.001 ms | 0.019 ms | 0.025 ms |
+| Update (max) | 0.008 ms | 2.2 ms | – |
 
 - Lookups are per address: the minimum of 5 runs over 2 million
   addresses (3 runs over 200,000 for Radish, including the conversion
