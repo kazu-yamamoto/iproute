@@ -76,7 +76,7 @@ instance FIBKey IPv6 where
 --
 -- * 1 << 31 | value: a leaf.
 -- * f << 28 | (n - 1) << 21 | base: n ranges of format f (0 to 3).
--- * 4 << 28 | block: a second-level table of stepBits bits.
+-- * 4 << 28 | block: a second-level table of secondLevelBits bits.
 -- * 5 << 28 | i: the ranges described by dxLargeChunks ! i.
 --
 -- The ranges of a chunk are sorted starts with values, in one of four
@@ -86,9 +86,9 @@ instance FIBKey IPv6 where
 -- | A routing table for fast lookups, keyed by @k@, t'IPv4' or t'IPv6'.
 data FIB k a = FIB
     { dxDirectTable :: UArray Int Word32
-    -- ^ Entries for the top 'dirBits' bits
+    -- ^ Entries for the top 'directTableBits' bits
     , dxSecondLevelTables :: UArray Int Word32
-    -- ^ Second-level tables, 2 ^ 'stepBits' entries each
+    -- ^ Second-level tables, 2 ^ 'secondLevelBits' entries each
     , dxLargeChunks :: UArray Int Word64
     -- ^ Chunks whose ranges do not fit in an entry: @f << 61 | n << 32 | base@
     , dxRangeTable16 :: UArray Int Word32
@@ -123,23 +123,23 @@ data FIB k a = FIB
 -- | Used entries of the arrays: ranges of each format, big entries and
 --   second-level entries.
 data Used = Used
-    { u16 :: Int
-    , u32 :: Int
-    , u64 :: Int
-    , u128 :: Int
-    , uBig :: Int
-    , uL2 :: Int
+    { usedRangeTable16 :: Int
+    , usedRangeTable32 :: Int
+    , usedRangeTable64 :: Int
+    , usedRangeTable128 :: Int
+    , usedLargeChunks :: Int
+    , usedSecondLevelTables :: Int
     }
     deriving (Eq, Show)
 
 total :: Used -> Int
 total (Used a b c d e f) = a + b + c + d + e + f
 
-dirBits :: Int
-dirBits = 16
+directTableBits :: Int
+directTableBits = 16
 
-stepBits :: Int
-stepBits = 8
+secondLevelBits :: Int
+secondLevelBits = 8
 
 -- | The default threshold for second-level tables.
 defaultThreshold :: Int
@@ -184,7 +184,7 @@ lookup k d
                     value (c_walk l2 big r16 r32 s64 v64 s128 v128 e hi (keyLo k))
   where
     hi = keyHi k
-    e = unsafeAt (dxDirectTable d) (fromIntegral (hi `unsafeShiftR` (64 - dirBits)))
+    e = unsafeAt (dxDirectTable d) (fromIntegral (hi `unsafeShiftR` (64 - directTableBits)))
     value 0 = Nothing
     value i = Just (unsafeAt (dxValues d) (fromIntegral i - 1))
 {-# INLINE lookup #-}
@@ -264,17 +264,17 @@ emptyB u = B u [] [] [] [] [] [] [] []
 entry :: Int -> Int -> Int -> Chunk -> B -> (Word32, B)
 entry _ _ _ (Leaf v) bd = (leafFlag .|. v, bd)
 entry th nvals dep (Ranges rs@((lo, cur) : rest)) bd
-    | n > th && dep + stepBits <= 56 =
-        let subs = chunksIn lo (128 - dep - stepBits) (bit stepBits) cur rest
-            step (acc, x) c = let (e, x') = entry th nvals (dep + stepBits) c x in (e : acc, x')
+    | n > th && dep + secondLevelBits <= 56 =
+        let subs = chunksIn lo (128 - dep - secondLevelBits) (bit secondLevelBits) cur rest
+            step (acc, x) c = let (e, x') = entry th nvals (dep + secondLevelBits) c x in (e : acc, x')
             (es, bd1) = L.foldl' step ([], bd) subs
             u = bUsed bd1
-            blk = uL2 u `shiftR` stepBits
+            blk = usedSecondLevelTables u `shiftR` secondLevelBits
          in if blk >= bit 28
                 then tooLarge
                 else
                     ( 4 `shiftL` 28 .|. fromIntegral blk
-                    , bd1{bL2 = es ++ bL2 bd1, bUsed = u{uL2 = uL2 u + bit stepBits}}
+                    , bd1{bL2 = es ++ bL2 bd1, bUsed = u{usedSecondLevelTables = usedSecondLevelTables u + bit secondLevelBits}}
                     )
     | n <= 128 && base < bit 21 =
         (fromIntegral f `shiftL` 28 .|. fromIntegral (n - 1) `shiftL` 21 .|. fromIntegral base, bd')
@@ -285,33 +285,33 @@ entry th nvals dep (Ranges rs@((lo, cur) : rest)) bd
     f = formatOf dep nvals rs
     u0 = bUsed bd
     base = case f of
-        0 -> u16 u0
-        1 -> u32 u0
-        2 -> u64 u0
-        _ -> u128 u0
+        0 -> usedRangeTable16 u0
+        1 -> usedRangeTable32 u0
+        2 -> usedRangeTable64 u0
+        _ -> usedRangeTable128 u0
     sh = 128 - dep
     start w p = (p `shiftR` (sh - w)) .&. (bit w - 1)
     m64 = bit 64 - 1
     bd' = case f of
         0 ->
             bd
-                { bUsed = u0{u16 = base + n}
+                { bUsed = u0{usedRangeTable16 = base + n}
                 , b16 = reverse [fromInteger (start 16 p) `shiftL` 16 .|. v | (p, v) <- rs] ++ b16 bd
                 }
         1 ->
             bd
-                { bUsed = u0{u32 = base + n}
+                { bUsed = u0{usedRangeTable32 = base + n}
                 , b32 = reverse [fromInteger (start 32 p) `shiftL` 32 .|. fromIntegral v | (p, v) <- rs] ++ b32 bd
                 }
         2 ->
             bd
-                { bUsed = u0{u64 = base + n}
+                { bUsed = u0{usedRangeTable64 = base + n}
                 , b64 = reverse [fromInteger (start 64 p) | (p, _) <- rs] ++ b64 bd
                 , bv64 = reverse (map snd rs) ++ bv64 bd
                 }
         _ ->
             bd
-                { bUsed = u0{u128 = base + n}
+                { bUsed = u0{usedRangeTable128 = base + n}
                 , b128 = reverse (concat [[fromInteger (p `shiftR` 64), fromInteger (p .&. m64)] | (p, _) <- rs]) ++ b128 bd
                 , bv128 = reverse (map snd rs) ++ bv128 bd
                 }
@@ -320,10 +320,10 @@ entry _ _ _ (Ranges []) _ = error "Data.IP.FIB.entry"
 bigEntry :: Word64 -> B -> (Word32, B)
 bigEntry w bd
     | i >= bit 28 = tooLarge
-    | otherwise = (5 `shiftL` 28 .|. fromIntegral i, bd{bBig = w : bBig bd, bUsed = u{uBig = i + 1}})
+    | otherwise = (5 `shiftL` 28 .|. fromIntegral i, bd{bBig = w : bBig bd, bUsed = u{usedLargeChunks = i + 1}})
   where
     u = bUsed bd
-    i = uBig u
+    i = usedLargeChunks u
 
 -- | Building a t'FIB' from a list.
 fromList :: (FIBKey k, Ord a) => [(AddrRange k, a)] -> FIB k a
@@ -343,15 +343,15 @@ fromIPRTableWith th rt
         vtip <- unsafeIOToST (newIORef nvals)
         return
             FIB
-                { dxDirectTable = fromRev (bit dirBits) dirR
-                , dxSecondLevelTables = fromRev (uL2 used) (bL2 bd)
-                , dxLargeChunks = fromRev (uBig used) (bBig bd)
-                , dxRangeTable16 = fromRev (u16 used) (b16 bd)
-                , dxRangeTable32 = fromRev (u32 used) (b32 bd)
-                , dxRangeTable64Starts = fromRev (u64 used) (b64 bd)
-                , dxRangeTable64Values = fromRev (u64 used) (bv64 bd)
-                , dxRangeTable128Starts = fromRev (2 * u128 used) (b128 bd)
-                , dxRangeTable128Values = fromRev (u128 used) (bv128 bd)
+                { dxDirectTable = fromRev (bit directTableBits) dirR
+                , dxSecondLevelTables = fromRev (usedSecondLevelTables used) (bL2 bd)
+                , dxLargeChunks = fromRev (usedLargeChunks used) (bBig bd)
+                , dxRangeTable16 = fromRev (usedRangeTable16 used) (b16 bd)
+                , dxRangeTable32 = fromRev (usedRangeTable32 used) (b32 bd)
+                , dxRangeTable64Starts = fromRev (usedRangeTable64 used) (b64 bd)
+                , dxRangeTable64Values = fromRev (usedRangeTable64 used) (bv64 bd)
+                , dxRangeTable128Starts = fromRev (2 * usedRangeTable128 used) (b128 bd)
+                , dxRangeTable128Values = fromRev (usedRangeTable128 used) (bv128 bd)
                 , dxUsed = used
                 , dxTip = tip
                 , dxValues = listArray (0, nvals - 1) vs
@@ -367,8 +367,8 @@ fromIPRTableWith th rt
     nvals = length vs
     ids = M.fromDistinctAscList (zip vs [1 ..])
     routes = [(start, start + bit (128 - mlen r) - 1, ids M.! v) | (r, v) <- ents, let start = keyOf (addr r)]
-    cs = chunksIn 0 (128 - dirBits) (bit dirBits) 0 (changePoints routes)
-    step (acc, x) c = let (e, x') = entry th nvals dirBits c x in (e : acc, x')
+    cs = chunksIn 0 (128 - directTableBits) (bit directTableBits) 0 (changePoints routes)
+    step (acc, x) c = let (e, x') = entry th nvals directTableBits c x in (e : acc, x')
     (dirR, bd) = L.foldl' step ([], emptyB (Used 0 0 0 0 0 0)) cs
     used = bUsed bd
 
@@ -421,7 +421,7 @@ update rt ps d0 = commit d bd (zip (map fst cps) es)
     th = dxThreshold d
     ids = dxValueIndices d
     nvals = M.size ids
-    sh0 = 128 - dirBits
+    sh0 = 128 - directTableBits
     -- Each prefix as its first key, last key and length.
     span' q = let k = keyOf (addr q) in (k, k + bit (128 - mlen q) - 1, mlen q)
     -- The chunks of the direct table, each with the prefixes in it.
@@ -435,30 +435,30 @@ update rt ps d0 = commit d bd (zip (map fst cps) es)
                 , c <- [fromInteger (s `shiftR` sh0) .. fromInteger (e `shiftR` sh0)]
                 ]
     step (acc, x) (c, qs) =
-        let (en, x') = go dirBits (unsafeAt (dxDirectTable d) c) (toInteger c `shiftL` sh0) qs x
+        let (en, x') = go directTableBits (unsafeAt (dxDirectTable d) c) (toInteger c `shiftL` sh0) qs x
          in (en : acc, x')
     (esR, bd) = L.foldl' step ([], emptyB (dxUsed d)) cps
     es = reverse esR
     -- Descends into a second-level table while every prefix fits in one of
     -- its subchunks, copying the table; otherwise rebuilds the chunk.
     go dep en lo qs bd1
-        | en `shiftR` 28 == 4 && all (\(_, _, m) -> m >= dep + stepBits) qs =
-            let off = fromIntegral (en .&. 0x0fffffff) `shiftL` stepBits
-                shd = 128 - dep - stepBits
-                sub (s, _, _) = fromInteger ((s `shiftR` shd) .&. (bit stepBits - 1)) :: Int
+        | en `shiftR` 28 == 4 && all (\(_, _, m) -> m >= dep + secondLevelBits) qs =
+            let off = fromIntegral (en .&. 0x0fffffff) `shiftL` secondLevelBits
+                shd = 128 - dep - secondLevelBits
+                sub (s, _, _) = fromInteger ((s `shiftR` shd) .&. (bit secondLevelBits - 1)) :: Int
                 groups = M.fromListWith (++) [(sub q, [q]) | q <- qs]
                 child (acc, x) (i, gs) =
-                    let (en', x') = go (dep + stepBits) (unsafeAt (dxSecondLevelTables d) (off + i)) (lo + toInteger i `shiftL` shd) gs x
+                    let (en', x') = go (dep + secondLevelBits) (unsafeAt (dxSecondLevelTables d) (off + i)) (lo + toInteger i `shiftL` shd) gs x
                      in (M.insert i en' acc, x')
                 (subs, bd2) = L.foldl' child (M.empty, bd1) (M.toAscList groups)
-                blk = [M.findWithDefault (unsafeAt (dxSecondLevelTables d) (off + j)) j subs | j <- [0 .. bit stepBits - 1]]
+                blk = [M.findWithDefault (unsafeAt (dxSecondLevelTables d) (off + j)) j subs | j <- [0 .. bit secondLevelBits - 1]]
                 u = bUsed bd2
-                nblk = uL2 u `shiftR` stepBits
+                nblk = usedSecondLevelTables u `shiftR` secondLevelBits
              in if nblk >= bit 28
                     then tooLarge
                     else
                         ( 4 `shiftL` 28 .|. fromIntegral nblk
-                        , bd2{bL2 = reverse blk ++ bL2 bd2, bUsed = u{uL2 = uL2 u + bit stepBits}}
+                        , bd2{bL2 = reverse blk ++ bL2 bd2, bUsed = u{usedSecondLevelTables = usedSecondLevelTables u + bit secondLevelBits}}
                         )
         | otherwise = entry th nvals dep (rebuild dep lo) bd1
     -- The chunk of dep bits at lo, from the table.
@@ -524,15 +524,15 @@ commit d bd dirs = runST $ do
                 ma <- if owned then unsafeThawSTUArray a else grow sz a m (m' + m' `div` 2 + 64)
                 zipWithM_ (unsafeWrite ma) [m ..] (reverse xs)
                 unsafeFreezeSTUArray ma
-    r16 <- put 4 (dxRangeTable16 d) (u16 old) (u16 new) (b16 bd)
-    r32 <- put 8 (dxRangeTable32 d) (u32 old) (u32 new) (b32 bd)
-    s64 <- put 8 (dxRangeTable64Starts d) (u64 old) (u64 new) (b64 bd)
-    v64 <- put 4 (dxRangeTable64Values d) (u64 old) (u64 new) (bv64 bd)
-    s128 <- put 8 (dxRangeTable128Starts d) (2 * u128 old) (2 * u128 new) (b128 bd)
-    v128 <- put 4 (dxRangeTable128Values d) (u128 old) (u128 new) (bv128 bd)
-    big <- put 8 (dxLargeChunks d) (uBig old) (uBig new) (bBig bd)
-    l2 <- put 4 (dxSecondLevelTables d) (uL2 old) (uL2 new) (bL2 bd)
-    dir <- grow 4 (dxDirectTable d) (bit dirBits) (bit dirBits)
+    r16 <- put 4 (dxRangeTable16 d) (usedRangeTable16 old) (usedRangeTable16 new) (b16 bd)
+    r32 <- put 8 (dxRangeTable32 d) (usedRangeTable32 old) (usedRangeTable32 new) (b32 bd)
+    s64 <- put 8 (dxRangeTable64Starts d) (usedRangeTable64 old) (usedRangeTable64 new) (b64 bd)
+    v64 <- put 4 (dxRangeTable64Values d) (usedRangeTable64 old) (usedRangeTable64 new) (bv64 bd)
+    s128 <- put 8 (dxRangeTable128Starts d) (2 * usedRangeTable128 old) (2 * usedRangeTable128 new) (b128 bd)
+    v128 <- put 4 (dxRangeTable128Values d) (usedRangeTable128 old) (usedRangeTable128 new) (bv128 bd)
+    big <- put 8 (dxLargeChunks d) (usedLargeChunks old) (usedLargeChunks new) (bBig bd)
+    l2 <- put 4 (dxSecondLevelTables d) (usedSecondLevelTables old) (usedSecondLevelTables new) (bL2 bd)
+    dir <- grow 4 (dxDirectTable d) (bit directTableBits) (bit directTableBits)
     mapM_ (uncurry (unsafeWrite dir)) dirs
     dir' <- unsafeFreezeSTUArray dir
     return
@@ -554,12 +554,12 @@ commit d bd dirs = runST $ do
     new = bUsed bd
     fits =
         and
-            [ u16 new <= numElements (dxRangeTable16 d)
-            , u32 new <= numElements (dxRangeTable32 d)
-            , u64 new <= min (numElements (dxRangeTable64Starts d)) (numElements (dxRangeTable64Values d))
-            , u128 new <= min (numElements (dxRangeTable128Starts d) `div` 2) (numElements (dxRangeTable128Values d))
-            , uBig new <= numElements (dxLargeChunks d)
-            , uL2 new <= numElements (dxSecondLevelTables d)
+            [ usedRangeTable16 new <= numElements (dxRangeTable16 d)
+            , usedRangeTable32 new <= numElements (dxRangeTable32 d)
+            , usedRangeTable64 new <= min (numElements (dxRangeTable64Starts d)) (numElements (dxRangeTable64Values d))
+            , usedRangeTable128 new <= min (numElements (dxRangeTable128Starts d) `div` 2) (numElements (dxRangeTable128Values d))
+            , usedLargeChunks new <= numElements (dxLargeChunks d)
+            , usedSecondLevelTables new <= numElements (dxSecondLevelTables d)
             ]
 
 ----------------------------------------------------------------
@@ -570,8 +570,8 @@ needCompact :: FIB k a -> Bool
 needCompact d =
     total (dxUsed d) > 2 * dxLiveSize d + 4096
         || M.size (dxValueIndices d) > 2 * dxLiveValues d + 1024
-        || uBig (dxUsed d) >= bit 27
-        || uL2 (dxUsed d) `shiftR` stepBits >= bit 27
+        || usedLargeChunks (dxUsed d) >= bit 27
+        || usedSecondLevelTables (dxUsed d) `shiftR` secondLevelBits >= bit 27
 
 -- | Copies only the entries reachable from the direct table, and drops
 --   unused values.  Value indices keep their order, so the 16-bit format
@@ -581,7 +581,7 @@ compact d = runST $ do
     let nvals = M.size (dxValueIndices d)
     -- Marks the used values, then numbers them in order.
     marks <- newWord32s nvals
-    forM_ [0 .. bit dirBits - 1] $ \i -> walk d (\v -> when (v /= 0) (unsafeWrite marks (fromIntegral v) 1)) (unsafeAt (dxDirectTable d) i)
+    forM_ [0 .. bit directTableBits - 1] $ \i -> walk d (\v -> when (v /= 0) (unsafeWrite marks (fromIntegral v) 1)) (unsafeAt (dxDirectTable d) i)
     let number i c
             | i > nvals = return c
             | otherwise = do
@@ -589,14 +589,14 @@ compact d = runST $ do
                 if m == 0 then number (i + 1) c else unsafeWrite marks i (c + 1) >> number (i + 1) (c + 1)
     nvals' <- fromIntegral <$> number 1 0
     let renum v = if v == 0 then return 0 else unsafeRead marks (fromIntegral v)
-    m16 <- newU 4 (u16 old)
-    m32 <- newU 8 (u32 old)
-    ms64 <- newU 8 (u64 old)
-    mv64 <- newU 4 (u64 old)
-    ms128 <- newU 8 (2 * u128 old)
-    mv128 <- newU 4 (u128 old)
-    mBig <- newU 8 (uBig old)
-    mL2 <- newU 4 (uL2 old)
+    m16 <- newU 4 (usedRangeTable16 old)
+    m32 <- newU 8 (usedRangeTable32 old)
+    ms64 <- newU 8 (usedRangeTable64 old)
+    mv64 <- newU 4 (usedRangeTable64 old)
+    ms128 <- newU 8 (2 * usedRangeTable128 old)
+    mv128 <- newU 4 (usedRangeTable128 old)
+    mBig <- newU 8 (usedLargeChunks old)
+    mL2 <- newU 4 (usedSecondLevelTables old)
     cnt <- newInts 5
     let c = unsafeRead cnt
         bump i k = do
@@ -632,12 +632,12 @@ compact d = runST $ do
             DLeaf v -> (leafFlag .|.) <$> renum v
             DRanges f n base -> ranges f n base
             DTable off -> do
-                noff <- bump 5 (bit stepBits)
-                forM_ [0 .. bit stepBits - 1] $ \j ->
+                noff <- bump 5 (bit secondLevelBits)
+                forM_ [0 .. bit secondLevelBits - 1] $ \j ->
                     cp (unsafeAt (dxSecondLevelTables d) (off + j)) >>= unsafeWrite mL2 (noff + j)
-                return (4 `shiftL` 28 .|. fromIntegral (noff `shiftR` stepBits))
-    mDir <- newU 4 (bit dirBits)
-    forM_ [0 .. bit dirBits - 1] $ \i -> cp (unsafeAt (dxDirectTable d) i) >>= unsafeWrite mDir i
+                return (4 `shiftL` 28 .|. fromIntegral (noff `shiftR` secondLevelBits))
+    mDir <- newU 4 (bit directTableBits)
+    forM_ [0 .. bit directTableBits - 1] $ \i -> cp (unsafeAt (dxDirectTable d) i) >>= unsafeWrite mDir i
     used <- Used <$> c 0 <*> c 1 <*> c 2 <*> c 3 <*> c 4 <*> c 5
     tip <- unsafeIOToST (newIORef used)
     vtip <- unsafeIOToST (newIORef nvals')
@@ -685,7 +685,7 @@ data Decoded
 decode :: FIB k a -> Word32 -> Decoded
 decode d e
     | e .&. leafFlag /= 0 = DLeaf (e .&. complement leafFlag)
-    | kind == 4 = DTable (fromIntegral (e .&. 0x0fffffff) `shiftL` stepBits)
+    | kind == 4 = DTable (fromIntegral (e .&. 0x0fffffff) `shiftL` secondLevelBits)
     | kind == 5 =
         let b = unsafeAt (dxLargeChunks d) (fromIntegral (e .&. 0x0fffffff))
          in DRanges (fromIntegral (b `shiftR` 61)) (fromIntegral ((b `shiftR` 32) .&. 0x1fffffff)) (fromIntegral (b .&. 0xffffffff))
@@ -697,7 +697,7 @@ decode d e
 walk :: Monad m => FIB k a -> (Word32 -> m ()) -> Word32 -> m ()
 walk d f e = case decode d e of
     DLeaf v -> f v
-    DTable off -> forM_ [0 .. bit stepBits - 1] $ \j -> walk d f (unsafeAt (dxSecondLevelTables d) (off + j))
+    DTable off -> forM_ [0 .. bit secondLevelBits - 1] $ \j -> walk d f (unsafeAt (dxSecondLevelTables d) (off + j))
     DRanges fmt n base -> forM_ [base .. base + n - 1] $ \i -> f (valueAt d fmt i)
 
 -- The value index of the i-th range of a format.

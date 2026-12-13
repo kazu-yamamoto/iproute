@@ -242,7 +242,7 @@ spec = do
             map (`FIB.lookup` d1) qs `shouldBe` [Just 1, Just 2, Just 3, Just 2]
             -- The old version keeps its own table.
             dxDirectTable d0 ! 0x2001 `shouldNotBe` dxDirectTable d1 ! 0x2001
-            uL2 (dxUsed d0) `shouldSatisfy` (> 0)
+            usedSecondLevelTables (dxUsed d0) `shouldSatisfy` (> 0)
         it "updates several parts of one second-level table at once" $ do
             let rt0 = RT.fromList [("2001:db8::/32", 1), ("2001:db8:1::/48", 2), ("2001:db8:2::/48", 3)] :: RT.IPRTable IPv6 Int
                 ks = ["2001:db8:1:2::/64", "2001:db8:2:3::/64", "2001:db8:1:2::/64"]
