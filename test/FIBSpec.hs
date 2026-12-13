@@ -13,10 +13,10 @@ import qualified Data.IP.FIB as FIB
 import qualified Data.Map.Strict as M
 import Data.IP.FIB.DXR (
     compact,
-    dxDir,
+    dxDirectTable,
     Used (..),
     dxUsed,
-    dxIds,
+    dxValueIndices,
     fromIPRTableWith,
  )
 import Data.Array.Unboxed ((!))
@@ -241,7 +241,7 @@ spec = do
             map (`FIB.lookup` d0) qs `shouldBe` [Just 1, Just 2, Just 2, Just 2]
             map (`FIB.lookup` d1) qs `shouldBe` [Just 1, Just 2, Just 3, Just 2]
             -- The old version keeps its own table.
-            dxDir d0 ! 0x2001 `shouldNotBe` dxDir d1 ! 0x2001
+            dxDirectTable d0 ! 0x2001 `shouldNotBe` dxDirectTable d1 ! 0x2001
             uL2 (dxUsed d0) `shouldSatisfy` (> 0)
         it "updates several parts of one second-level table at once" $ do
             let rt0 = RT.fromList [("2001:db8::/32", 1), ("2001:db8:1::/48", 2), ("2001:db8:2::/48", 3)] :: RT.IPRTable IPv6 Int
@@ -273,8 +273,8 @@ spec = do
                 d1 = FIB.update rt1 (map fst rs) (FIB.fromIPRTable rt0)
                 d2 = compact d1
                 qs = [v4 (0x0a000000 + i * 256 + 1) | i <- [0 .. 99]]
-            M.size (dxIds d1) `shouldBe` 200
-            M.size (dxIds d2) `shouldBe` 100
+            M.size (dxValueIndices d1) `shouldBe` 200
+            M.size (dxValueIndices d2) `shouldBe` 100
             map (`FIB.lookup` d2) qs `shouldBe` map Just [1000 .. 1099]
     describe "WithRIB" $ modifyMaxSuccess (const 100) $ do
         prop "applyChanges agrees with the changes one by one" $
