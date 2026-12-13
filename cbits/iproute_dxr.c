@@ -1,6 +1,5 @@
-/* The search of Data.IP.RouteTable.Dxr below a direct table entry;
-   returns the value index + 1, or 0.  See Data/IP/RouteTable/Dxr/Internal.hs
-   for the layout. */
+/* The search of Data.IP.FIB below a direct table entry; returns the value
+   index + 1, or 0.  See Data/IP/FIB/DXR.hs for the layout. */
 
 #include <stddef.h>
 #include <stdint.h>
