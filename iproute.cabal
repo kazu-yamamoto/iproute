@@ -41,6 +41,7 @@ library
 
     other-modules:
         Data.IP.Addr
+        Data.IP.FIB.DXR.Key
         Data.IP.FIB.DXR.Prim
         Data.IP.Mask
         Data.IP.Op

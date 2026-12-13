@@ -35,6 +35,7 @@ import Data.Word
 import Prelude hiding (lookup)
 
 import Data.IP.Addr
+import Data.IP.FIB.DXR.Key
 import Data.IP.FIB.DXR.Prim
 import Data.IP.Op (makeAddrRange)
 import Data.IP.Range
@@ -182,15 +183,17 @@ lookup k d
 
 -- Prefixes as (first, last, value index), in the order of 'RT.toList' (by
 -- address, outer first), to the points where the value changes.
-changePoints :: [(Integer, Integer, Word32)] -> [(Integer, Word32)]
-changePoints = normalize . go [(top, 0)] [(0, 0)]
+changePoints :: [(Key, Key, Word32)] -> [(Key, Word32)]
+changePoints = normalize . go [(maxKey, 0)] [(Key 0 0, 0)]
   where
-    top = bit 128 - 1
     go st acc [] = reverse (popAll st acc)
     go st acc rs@((s, e, v) : rest) = case st of
-        (t, _) : st'@((_, w) : _) | t < s -> go st' ((t + 1, w) : acc) rs
+        (t, _) : st'@((_, w) : _) | t < s -> go st' ((succKey t, w) : acc) rs
         _ -> go ((e, v) : st) ((s, v) : acc) rest
-    popAll ((t, _) : st@((_, w) : _)) acc = popAll st ((t + 1, w) : acc)
+    -- Nothing follows a prefix that ends the address space.
+    popAll ((t, _) : st@((_, w) : _)) acc
+        | t == maxKey = popAll st acc
+        | otherwise = popAll st ((succKey t, w) : acc)
     popAll _ acc = acc
     -- The last value at a point wins; equal neighbours merge.
     normalize ps = dedup (map last (L.groupBy (\x y -> fst x == fst y) ps))
@@ -200,18 +203,18 @@ changePoints = normalize . go [(top, 0)] [(0, 0)]
     dedup r = r
 
 -- | A chunk: one value, or the ranges from its start.
-data Chunk = Leaf Word32 | Ranges [(Integer, Word32)]
+data Chunk = Leaf Word32 | Ranges [(Key, Word32)]
 
 -- The n chunks of sh bits from lo0, with the value cur before them.
-chunksIn :: Integer -> Int -> Int -> Word32 -> [(Integer, Word32)] -> [Chunk]
+chunksIn :: Key -> Int -> Int -> Word32 -> [(Key, Word32)] -> [Chunk]
 chunksIn lo0 sh n = go 0
   where
     go c cur pts
         | c == n = []
         | otherwise =
-            let lo = lo0 + toInteger c `shiftL` sh
-                hi = lo + bit sh
-                (here, rest) = span ((< hi) . fst) pts
+            let lo = orKey lo0 (shiftLKey (Key 0 (fromIntegral c)) sh)
+                hi = setLow lo sh
+                (here, rest) = span ((<= hi) . fst) pts
                 (atStart, inner) = span ((== lo) . fst) here
                 cur' = if null atStart then cur else snd (last atStart)
              in if null inner
@@ -219,14 +222,14 @@ chunksIn lo0 sh n = go 0
                     else Ranges ((lo, cur') : inner) : go (c + 1) (snd (last inner)) rest
 
 -- The narrowest format for the ranges of a chunk at depth dep.
-formatOf :: Int -> Int -> [(Integer, Word32)] -> Int
+formatOf :: Int -> Int -> [(Key, Word32)] -> Int
 formatOf dep nvals rs
     | aligned 16 && nvals < 0x10000 = 0
     | aligned 32 = 1
     | aligned 64 = 2
     | otherwise = 3
   where
-    aligned w = all (\(p, _) -> p .&. (bit (128 - dep - w) - 1) == 0) rs
+    aligned w = all (\(p, _) -> lowZero p (128 - dep - w)) rs
 
 ----------------------------------------------------------------
 -- Construction
@@ -266,7 +269,7 @@ entry th nvals dep (Ranges rs@((lo, cur) : rest)) ne
                     )
     | n <= 128 && base < bit 21 =
         (fromIntegral f `shiftL` 28 .|. fromIntegral (n - 1) `shiftL` 21 .|. fromIntegral base, ne')
-    | toInteger (base + n) > bit 32 = tooLarge
+    | fromIntegral base + fromIntegral n > (bit 32 :: Word64) = tooLarge
     | otherwise = bigEntry (fromIntegral f `shiftL` 61 .|. fromIntegral n `shiftL` 32 .|. fromIntegral base) ne'
   where
     n = length rs
@@ -278,30 +281,29 @@ entry th nvals dep (Ranges rs@((lo, cur) : rest)) ne
         2 -> usedRangeTable64 u0
         _ -> usedRangeTable128 u0
     sh = 128 - dep
-    start w p = (p `shiftR` (sh - w)) .&. (bit w - 1)
-    m64 = bit 64 - 1
+    start w p = bitsAt p (sh - w) w
     -- Lazy: not needed for a second-level table.
     ~ne' = case f of
         0 ->
             ne
                 { newUsed = u0{usedRangeTable16 = base + n}
-                , newRangeTable16 = pushAll (\(p, v) -> fromInteger (start 16 p) `shiftL` 16 .|. v) rs (newRangeTable16 ne)
+                , newRangeTable16 = pushAll (\(p, v) -> fromIntegral (start 16 p) `shiftL` 16 .|. v) rs (newRangeTable16 ne)
                 }
         1 ->
             ne
                 { newUsed = u0{usedRangeTable32 = base + n}
-                , newRangeTable32 = pushAll (\(p, v) -> fromInteger (start 32 p) `shiftL` 32 .|. fromIntegral v) rs (newRangeTable32 ne)
+                , newRangeTable32 = pushAll (\(p, v) -> start 32 p `shiftL` 32 .|. fromIntegral v) rs (newRangeTable32 ne)
                 }
         2 ->
             ne
                 { newUsed = u0{usedRangeTable64 = base + n}
-                , newRangeTable64Starts = pushAll (fromInteger . start 64 . fst) rs (newRangeTable64Starts ne)
+                , newRangeTable64Starts = pushAll (start 64 . fst) rs (newRangeTable64Starts ne)
                 , newRangeTable64Values = pushAll snd rs (newRangeTable64Values ne)
                 }
         _ ->
             ne
                 { newUsed = u0{usedRangeTable128 = base + n}
-                , newRangeTable128Starts = L.foldl' (\a (p, _) -> fromInteger (p .&. m64) : fromInteger (p `shiftR` 64) : a) (newRangeTable128Starts ne) rs
+                , newRangeTable128Starts = L.foldl' (\a (Key h l, _) -> l : h : a) (newRangeTable128Starts ne) rs
                 , newRangeTable128Values = pushAll snd rs (newRangeTable128Values ne)
                 }
 entry _ _ _ (Ranges []) _ = error "Data.IP.FIB.entry"
@@ -326,7 +328,7 @@ fromIPRTable = fromIPRTableWith defaultThreshold
 -- | 'fromIPRTable' with the given threshold for second-level tables.
 fromIPRTableWith :: (FIBKey k, Ord a) => Int -> RIB k a -> FIB k a
 fromIPRTableWith th rt
-    | toInteger nvals >= toInteger leafFlag = tooLarge
+    | nvals >= fromIntegral leafFlag = tooLarge
     | otherwise = runST $ do
         dxTip <- unsafeIOToST (newIORef used)
         dxValuesTip <- unsafeIOToST (newIORef nvals)
@@ -351,14 +353,14 @@ fromIPRTableWith th rt
     vs = S.toAscList (S.fromList (map snd ents))
     nvals = length vs
     ids = M.fromDistinctAscList (zip vs [1 ..])
-    routes = [(start, start + bit (128 - mlen r) - 1, ids M.! v) | (r, v) <- ents, let start = keyOf (addr r)]
-    cs = chunksIn 0 (128 - directTableBits) (bit directTableBits) 0 (changePoints routes)
+    routes = [(start, setLow start (128 - mlen r), ids M.! v) | (r, v) <- ents, let start = keyOf (addr r)]
+    cs = chunksIn (Key 0 0) (128 - directTableBits) (bit directTableBits) 0 (changePoints routes)
     step (acc, x) c = let (e, x') = entry th nvals directTableBits c x in (e : acc, x')
     (dirR, ne) = L.foldl' step ([], noNewEntries (Used 0 0 0 0 0 0)) cs
     used = newUsed ne
 
-keyOf :: FIBKey k => k -> Integer
-keyOf a = toInteger (keyHi a) `shiftL` 64 .|. toInteger (keyLo a)
+keyOf :: FIBKey k => k -> Key
+keyOf a = Key (keyHi a) (keyLo a)
 
 -- An array of the n elements in reverse.
 fromRev :: A.IArray UArray e => Int -> [e] -> UArray Int e
@@ -400,7 +402,7 @@ update rt ps d0 = commit d ne dirs
                 n' = n + length new'
                 -- Lazy: claims the values only when they fit.
                 ~(vs, vtip) = appendValues x n new'
-             in if toInteger n' >= toInteger leafFlag
+             in if n' >= fromIntegral leafFlag
                     then tooLarge
                     else
                         x
@@ -413,7 +415,7 @@ update rt ps d0 = commit d ne dirs
     nvals = M.size ids
     sh0 = 128 - directTableBits
     -- Each prefix as its first key, last key and length.
-    span' q = let k = keyOf (addr q) in (k, k + bit (128 - mlen q) - 1, mlen q)
+    span' q = let k = keyOf (addr q) in (k, setLow k (128 - mlen q), mlen q)
     -- The chunks of the direct table, each with the prefixes in it.
     cps =
         M.toAscList $
@@ -422,10 +424,10 @@ update rt ps d0 = commit d ne dirs
                 [ (c, [q])
                 | q <- map span' ps
                 , let (s, e, _) = q
-                , c <- [fromInteger (s `shiftR` sh0) .. fromInteger (e `shiftR` sh0)]
+                , c <- [fromIntegral (bitsAt s sh0 directTableBits) .. fromIntegral (bitsAt e sh0 directTableBits)]
                 ]
     step (acc, x) (c, qs) =
-        let (en, x') = go directTableBits (unsafeAt (dxDirectTable d) c) (toInteger c `shiftL` sh0) qs x
+        let (en, x') = go directTableBits (unsafeAt (dxDirectTable d) c) (shiftLKey (Key 0 (fromIntegral c)) sh0) qs x
          in ((c, en) : acc, x')
     (dirs, ne) = L.foldl' step ([], noNewEntries (dxUsed d)) cps
     -- Descends into a second-level table while every prefix fits in one of
@@ -434,10 +436,10 @@ update rt ps d0 = commit d ne dirs
         | en `shiftR` 28 == 4 && all (\(_, _, m) -> m >= dep + secondLevelBits) qs =
             let off = fromIntegral (en .&. 0x0fffffff) `shiftL` secondLevelBits
                 shd = 128 - dep - secondLevelBits
-                sub (s, _, _) = fromInteger ((s `shiftR` shd) .&. (bit secondLevelBits - 1)) :: Int
+                sub (s, _, _) = fromIntegral (bitsAt s shd secondLevelBits) :: Int
                 groups = M.fromListWith (++) [(sub q, [q]) | q <- qs]
                 child (acc, x) (i, gs) =
-                    let (en', x') = go (dep + secondLevelBits) (unsafeAt (dxSecondLevelTables d) (off + i)) (lo + toInteger i `shiftL` shd) gs x
+                    let (en', x') = go (dep + secondLevelBits) (unsafeAt (dxSecondLevelTables d) (off + i)) (orKey lo (shiftLKey (Key 0 (fromIntegral i)) shd)) gs x
                      in (M.insert i en' acc, x')
                 (subs, ne2) = L.foldl' child (M.empty, ne1) (M.toAscList groups)
                 -- In reverse, like the other new entries.
@@ -453,11 +455,11 @@ update rt ps d0 = commit d ne dirs
         | otherwise = entry th nvals dep (rebuild dep lo) ne1
     -- The chunk of dep bits at lo, from the table.
     rebuild dep lo =
-        let q = makeAddrRange (fromKey (fromInteger (lo `shiftR` 64)) (fromInteger lo)) dep
+        let q = case lo of Key h l -> makeAddrRange (fromKey h l) dep
             sh = 128 - dep
-            cover = [(lo, lo + bit sh - 1, ids M.! v) | Just v <- [RT.lookup q rt]]
+            cover = [(lo, setLow lo sh, ids M.! v) | Just v <- [RT.lookup q rt]]
             ins =
-                [ (k, k + bit (128 - mlen r) - 1, ids M.! v)
+                [ (k, setLow k (128 - mlen r), ids M.! v)
                 | (r, v) <- RT.within q rt
                 , mlen r > dep
                 , let k = keyOf (addr r)
