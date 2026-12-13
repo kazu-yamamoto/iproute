@@ -121,7 +121,8 @@ data Change k a
 --   while this rebuilds only the parts the changes affect (some 0.02 ms a
 --   route), so it suits routes that keep changing, such as BGP updates.
 --   For a change of most of the table, a full reload for instance,
---   'withRIB' is faster.
+--   'withRIB' is faster.  Now and then, an update also compacts the
+--   t'FIB', which takes longer; see 'update'.
 --
 --   Compared with 'insert' and 'delete' one by one, the batch yields a
 --   single new t'FIB', so lookups never see the changes half applied (a

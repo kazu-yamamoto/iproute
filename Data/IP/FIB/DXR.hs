@@ -446,6 +446,12 @@ keyOf a = Key (keyHi a) (keyLo a)
 --   updating an older one copies them.  Each call also copies the direct
 --   table, and the values when new ones appear, so a batch of changes is
 --   cheaper in one call than in many.
+--
+--   Updates leave unused entries and values behind.  When they outgrow the
+--   live ones by about a million entries, or the unused values pile up, an
+--   update first copies only the live part of the t'FIB'.  This takes
+--   about 15 ms for a million IPv4 routes, once in some 30,000 changed
+--   routes, and about 6 ms for 270,000 IPv6 routes, once in some 2,500.
 update :: (FIBKey k, Ord a) => RIB k a -> [AddrRange k] -> FIB k a -> FIB k a
 update rt ps d0 = runST $ do
     -- Appends in place when d is the newest version; the others copy.
